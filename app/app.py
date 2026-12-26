@@ -19,7 +19,7 @@ CACHE_TTL_SECONDS = 300
 
 QUERY = f"""
 SELECT card_id, card_name, rarity_code, variant, type, `condition`,
-       company, is_signed, low, mid, high, market, front_image_url
+       company, is_signed, low, high, market, front_image_url
 FROM {TABLE}
 ORDER BY card_name, card_id, variant, `condition`
 """
@@ -153,9 +153,9 @@ PAGE = """<!doctype html>
       <thead><tr>
         <th>Card ID</th><th>Card</th><th>Rarity</th><th>Variant</th><th>Type</th>
         <th>Condition</th><th>Company</th><th>Signed</th>
-        <th>Low</th><th>Mid</th><th>High</th><th>Market</th>
+        <th>Low</th><th>High</th><th>Market</th>
       </tr></thead>
-      <tbody id="tbody"><tr><td colspan="12">Loading card prices&hellip;</td></tr></tbody>
+      <tbody id="tbody"><tr><td colspan="11">Loading card prices&hellip;</td></tr></tbody>
     </table>
   </main>
 </div>
@@ -205,7 +205,6 @@ function render(rows) {
       `<td>${esc(r.company ?? "\u2014")}</td>` +
       `<td>${yn(r.is_signed)}</td>` +
       `<td class="num">${money(r.low)}</td>` +
-      `<td class="num">${money(r.mid)}</td>` +
       `<td class="num">${money(r.high)}</td>` +
       `<td class="num">${money(r.market)}</td>`;
     tr.addEventListener("click", () => selectRow(tr, r));
@@ -228,7 +227,7 @@ async function load() {
     const b = $("status");
     b.className = "banner error";
     b.textContent = err.message;
-    $("tbody").innerHTML = `<tr><td colspan="12">${esc(err.message)}</td></tr>`;
+    $("tbody").innerHTML = `<tr><td colspan="11">${esc(err.message)}</td></tr>`;
   }
 }
 load();
