@@ -4,6 +4,7 @@ The app runs on its own service principal (OAuth is injected by Databricks
 Apps) and queries the gold table through the Databricks SDK statement
 execution API on the workspace SQL warehouse.
 """
+import inspect
 import os
 import time
 
@@ -40,8 +41,11 @@ def fetch_card_prices(force: bool = False):
     rows, error = None, None
     try:
         w = WorkspaceClient()
-        stmt = w.statement_execution.execute_statement(
-            sql=QUERY,
+        # SDK versions differ: newer use sql=, older use statement=.
+        execute = w.statement_execution.execute_statement
+        sql_kwarg = "sql" if "sql" in inspect.signature(execute).parameters else "statement"
+        stmt = execute(
+            **{sql_kwarg: QUERY},
             warehouse_id=WAREHOUSE_ID,
             disposition="INLINE",
             wait_timeout="50s",
