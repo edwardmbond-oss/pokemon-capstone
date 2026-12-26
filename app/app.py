@@ -295,6 +295,12 @@ MENU = """<!doctype html>
     <p>USD price table for every card &mdash; select a row to preview its image.</p>
     <span class="badge">Live</span>
   </a>
+  <a class="tile" href="/carousel">
+    <div class="icon">&#127909;</div>
+    <h2>Card Carousel</h2>
+    <p>Scroll through every card image &mdash; hover one to see its prices.</p>
+    <span class="badge">Live</span>
+  </a>
   <div class="tile disabled">
     <div class="icon">&#128202;</div>
     <h2>Card Analytics</h2>
@@ -302,6 +308,150 @@ MENU = """<!doctype html>
     <span class="badge">Coming soon</span>
   </div>
 </div>
+</body>
+</html>"""
+
+
+CAROUSEL = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Carousel &mdash; Pokemon Card App</title>
+<style>
+  @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
+  :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
+          --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { position:relative; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  header h1 { margin:0; font-size:1.4rem; font-family:"Pokemon Solid", system-ui, sans-serif; }
+  header p { margin:.25rem 0 0; color:var(--muted); font-size:.85rem; }
+  header .back { position:absolute; right:1.5rem; top:1.2rem; color:var(--muted);
+                 text-decoration:none; font-size:.85rem; border:1px solid var(--border);
+                 padding:.35rem .7rem; border-radius:8px; }
+  header .back:hover { color:var(--text); border-color:var(--accent); }
+  .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
+  .banner.error { display:block; background:#3a1e24; border:1px solid #7a3038; color:#ffb3ba; }
+  .hint { color:var(--muted); font-size:.8rem; padding:0 1.5rem; margin:.75rem 0 0; }
+  .strip { display:flex; gap:1rem; overflow-x:auto; padding:1.5rem 1.5rem 2rem;
+           scroll-snap-type:x proximity; }
+  .slide { flex:0 0 auto; width:190px; scroll-snap-align:center; text-align:center;
+           background:var(--panel); border:1px solid var(--border); border-radius:12px;
+           padding:.6rem; }
+  .slide.active { border-color:var(--accent); outline:1px solid var(--accent); }
+  .slide img { width:100%; border-radius:8px; display:block; }
+  .slide .noimg { height:180px; display:flex; align-items:center; justify-content:center;
+                  background:#262a33; border-radius:8px; color:var(--muted); font-size:.75rem; }
+  .slide .label { margin-top:.5rem; font-size:.78rem; color:var(--muted); overflow:hidden;
+                  text-overflow:ellipsis; white-space:nowrap; }
+  .modal { position:fixed; display:none; z-index:10; width:280px;
+           background:#262a33; border:1px solid var(--accent); border-radius:12px;
+           padding:.9rem; box-shadow:0 10px 30px rgba(0,0,0,.5); }
+  .modal.visible { display:block; }
+  .modal h3 { margin:0 0 .15rem; font-size:.95rem; }
+  .modal .meta { color:var(--muted); font-size:.72rem; margin-bottom:.5rem; }
+  .modal table { width:100%; border-collapse:collapse; font-size:.75rem; }
+  .modal th { color:var(--muted); text-transform:uppercase; font-size:.6rem; letter-spacing:.04em;
+              text-align:left; padding:.2rem .3rem; border-bottom:1px solid var(--border); }
+  .modal td { padding:.3rem .3rem; border-bottom:1px solid #32374a; white-space:nowrap; }
+  .modal td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .modal .yes { color:#7ddc92; }
+</style>
+</head>
+<body>
+<header>
+  <h1>&#9889; Card Carousel</h1>
+  <p>Scroll through the collection &mdash; hover a card to preview its prices</p>
+  <a class="back" href="/">&#8592; Menu</a>
+</header>
+<div id="status" class="banner"></div>
+<p class="hint" id="hint">Loading card images&hellip;</p>
+<div class="strip" id="strip"></div>
+<div class="modal" id="modal"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (v) => (v == null ? "\\u2014" : "$" + Number(v).toFixed(2));
+const yn = (v) => (v == null ? "\\u2014" : v ? '<span class="yes">Yes</span>' : "No");
+const dash = "\\u2014";
+
+function build(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    let g = groups.get(r.card_id);
+    if (!g) {
+      g = { card_id: r.card_id, card_name: r.card_name, img: r.front_image_url, rows: [] };
+      groups.set(r.card_id, g);
+    }
+    g.rows.push(r);
+  }
+  const strip = $("strip");
+  strip.innerHTML = "";
+  for (const g of groups.values()) {
+    const slide = document.createElement("div");
+    slide.className = "slide";
+    slide.innerHTML =
+      (g.img ? `<img src="${esc(g.img)}" alt="${esc(g.card_name ?? "")}">`
+             : `<div class="noimg">No image</div>`) +
+      `<div class="label" title="${esc(g.card_name ?? g.card_id)}">${esc(g.card_name ?? g.card_id)}</div>`;
+    slide.addEventListener("mouseenter", () => showModal(slide, g));
+    slide.addEventListener("mouseleave", hideModal);
+    strip.appendChild(slide);
+  }
+  $("hint").textContent = groups.size + " cards \u2014 scroll sideways, hover a card for its price details";
+}
+
+function showModal(slide, g) {
+  document.querySelectorAll(".slide.active").forEach((s) => s.classList.remove("active"));
+  slide.classList.add("active");
+  const m = $("modal");
+  const trs = g.rows.map((r) =>
+    `<tr><td>${esc(r.variant ?? dash)}</td><td>${esc(r.condition ?? dash)}</td>` +
+    `<td>${yn(r.is_signed)}</td>` +
+    `<td class="num">${money(r.low)}</td><td class="num">${money(r.high)}</td>` +
+    `<td class="num">${money(r.market)}</td></tr>`).join("");
+  const meta = [g.card_id, g.rows[0].rarity_code].filter(Boolean).map(esc).join(" \u00b7 ");
+  m.innerHTML =
+    `<h3>${esc(g.card_name ?? g.card_id)}</h3>` +
+    `<div class="meta">${esc(meta)}</div>` +
+    `<table><thead><tr><th>Variant</th><th>Cond</th><th>Signed</th>` +
+    `<th>Low</th><th>High</th><th>Market</th></tr></thead>` +
+    `<tbody>${trs}</tbody></table>`;
+  m.classList.add("visible");
+  const rect = slide.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(window.innerWidth - m.offsetWidth - 8,
+                     rect.left + rect.width / 2 - m.offsetWidth / 2)) + "px";
+  m.style.top = Math.max(8, rect.top - m.offsetHeight - 12) + "px";
+}
+
+function hideModal() {
+  $("modal").classList.remove("visible");
+  document.querySelectorAll(".slide.active").forEach((s) => s.classList.remove("active"));
+}
+
+async function load() {
+  try {
+    const resp = await fetch("/api/prices");
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+    build(data.rows);
+    if (data.warning) {
+      const b = $("status");
+      b.className = "banner warning";
+      b.textContent = `Loaded cached prices, but a refresh failed: ${data.warning}`;
+    }
+  } catch (err) {
+    const b = $("status");
+    b.className = "banner error";
+    b.textContent = err.message;
+    $("hint").textContent = err.message;
+  }
+}
+load();
+</script>
 </body>
 </html>"""
 
@@ -314,6 +464,11 @@ def index():
 @app.get("/library")
 def library():
     return PAGE
+
+
+@app.get("/carousel")
+def carousel():
+    return CAROUSEL
 
 
 if __name__ == "__main__":
