@@ -1,43 +1,240 @@
-"""Pokemon card app — hello world page."""
-import os
+"""Pokemon card app — USD price table from pokemon.gold.card_prices.
 
-from flask import Flask
+The app runs on its own service principal (OAuth is injected by Databricks
+Apps) and queries the gold table through the Databricks SDK statement
+execution API on the workspace SQL warehouse.
+"""
+import os
+import time
+
+from databricks.sdk import WorkspaceClient
+from flask import Flask, jsonify
 
 app = Flask(__name__)
+
+TABLE = "pokemon.gold.card_prices"
+WAREHOUSE_ID = "0617fb9f1ed139be"  # Serverless Starter Warehouse
+CACHE_TTL_SECONDS = 300
+
+QUERY = f"""
+SELECT card_id, card_name, rarity_code, variant, type, `condition`,
+       company, is_signed, low, mid, high, market, front_image_url
+FROM {TABLE}
+ORDER BY card_name, card_id, variant, `condition`
+"""
+
+_NUMERIC_TYPES = {"DOUBLE", "FLOAT", "INT", "LONG", "DECIMAL"}
+_cache = {"fetched_at": 0.0, "rows": None, "error": None}
+
+
+def fetch_card_prices(force: bool = False):
+    """Return (rows, error); serves cached rows for CACHE_TTL_SECONDS."""
+    now = time.time()
+    if (
+        not force
+        and _cache["rows"] is not None
+        and now - _cache["fetched_at"] < CACHE_TTL_SECONDS
+    ):
+        return _cache["rows"], _cache["error"]
+
+    rows, error = None, None
+    try:
+        w = WorkspaceClient()
+        stmt = w.statement_execution.execute_statement(
+            sql=QUERY,
+            warehouse_id=WAREHOUSE_ID,
+            disposition="INLINE",
+            wait_timeout="50s",
+        )
+        if stmt.status.state != "SUCCEEDED":
+            message = (
+                stmt.status.error.message if stmt.status.error else stmt.status.state
+            )
+            raise RuntimeError(f"Statement did not succeed: {message}")
+        names = [column.name for column in stmt.manifest.schema.columns]
+        types = [column.type_name for column in stmt.manifest.schema.columns]
+        rows = []
+        for values in stmt.result.data_array or []:
+            row = {}
+            for name, type_name, value in zip(names, types, values):
+                if value is None:
+                    row[name] = None
+                elif type_name == "BOOLEAN":
+                    row[name] = str(value).lower() == "true"
+                elif type_name in _NUMERIC_TYPES:
+                    row[name] = float(value)
+                else:
+                    row[name] = value
+            rows.append(row)
+    except Exception as exc:  # surface any error to the UI instead of crashing
+        error = str(exc)
+
+    if rows is not None:
+        _cache.update(fetched_at=now, rows=rows, error=error)
+        return rows, error
+    # Failed refresh: fall back to stale rows if we have them.
+    return _cache["rows"], error or "Failed to load card prices"
+
+
+@app.get("/api/prices")
+def api_prices():
+    rows, error = fetch_card_prices()
+    if rows is None:
+        return jsonify({"error": error}), 502
+    return jsonify({"rows": rows, "count": len(rows), "warning": error})
 
 
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pokemon Card App</title>
-  <style>
-    :root { color-scheme: dark; }
-    body {
-      margin: 0; min-height: 100vh; display: grid; place-items: center;
-      background: #16181d; color: #f5f6f8;
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    }
-    .card {
-      padding: 3rem 4rem; border-radius: 16px; text-align: center;
-      background: #1f2229; border: 1px solid #2e323c;
-    }
-    h1 { margin: 0 0 .5rem; font-size: 2.2rem; }
-    p { margin: 0; color: #a8b0bd; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pokemon Card Prices</title>
+<style>
+  :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
+          --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  header h1 { margin:0; font-size:1.4rem; }
+  header p { margin:.25rem 0 0; color:var(--muted); font-size:.85rem; }
+  .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
+  .banner.error { display:block; background:#3a1e24; border:1px solid #7a3038; color:#ffb3ba; }
+  .banner.warning { display:block; background:#3a331e; border:1px solid #7a6a30; color:#ffe9a8; }
+  .layout { display:grid; grid-template-columns: 280px 1fr; gap:1.5rem; padding:1.5rem;
+            align-items:start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .card-panel { position: sticky; top:1.5rem; background:var(--panel);
+                border:1px solid var(--border); border-radius:16px; padding:1.25rem;
+                text-align:center; }
+  .card-panel img { display:none; width:100%; max-width:230px; border-radius:10px;
+                   margin:0 auto; }
+  .card-panel img.visible { display:block; }
+  .card-panel .placeholder { color:var(--muted); font-size:.85rem; padding:2.5rem 0; }
+  .card-panel .caption { display:none; margin-top:.75rem; }
+  .card-panel .caption .name { font-weight:600; font-size:1.05rem; }
+  .card-panel .caption .meta { color:var(--muted); font-size:.8rem; margin-top:.25rem; }
+  .table-wrap { background:var(--panel); border:1px solid var(--border); border-radius:16px;
+               overflow:auto; max-height: calc(100vh - 6rem); }
+  table { border-collapse:collapse; width:100%; font-size:.85rem; }
+  thead th { position:sticky; top:0; background:#262a33; text-align:left; padding:.6rem .7rem;
+             font-size:.72rem; text-transform:uppercase; letter-spacing:.04em;
+             color:var(--muted); border-bottom:1px solid var(--border); white-space:nowrap; }
+  tbody td { padding:.55rem .7rem; border-bottom:1px solid #262a33; white-space:nowrap; }
+  tbody tr { cursor:pointer; }
+  tbody tr:hover { background:#262a33; }
+  tbody tr.selected { background:#2e2a1a; outline:1px solid var(--accent); }
+  td.num { text-align:right; font-variant-numeric: tabular-nums; }
+  .yes { color:#7ddc92; }
+</style>
 </head>
 <body>
-  <div class="card">
-    <h1>&#128126; Hello, Pokemon world!</h1>
-    <p>The Pokemon card app is up and running.</p>
-  </div>
+<header>
+  <h1>&#9889; Pokemon Card Prices</h1>
+  <p>USD market prices from pokemon.gold.card_prices &mdash; click a row to preview the card</p>
+</header>
+<div id="status" class="banner"></div>
+<div class="layout">
+  <aside class="card-panel">
+    <img id="card-img" alt="Card image">
+    <div id="placeholder" class="placeholder">Select a card row<br>to preview its image</div>
+    <div id="caption" class="caption">
+      <div class="name" id="c-name"></div>
+      <div class="meta" id="c-meta"></div>
+    </div>
+  </aside>
+  <main class="table-wrap">
+    <table>
+      <thead><tr>
+        <th>Card ID</th><th>Card</th><th>Rarity</th><th>Variant</th><th>Type</th>
+        <th>Condition</th><th>Company</th><th>Signed</th>
+        <th>Low</th><th>Mid</th><th>High</th><th>Market</th>
+      </tr></thead>
+      <tbody id="tbody"><tr><td colspan="12">Loading card prices&hellip;</td></tr></tbody>
+    </table>
+  </main>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (v) => (v == null ? "\u2014" : "$" + Number(v).toFixed(2));
+const yn = (v) => (v == null ? "\u2014" : v ? '<span class="yes">Yes</span>' : "No");
+
+function selectRow(tr, r) {
+  document.querySelectorAll("tbody tr.selected").forEach((row) => row.classList.remove("selected"));
+  tr.classList.add("selected");
+  const img = $("card-img"), ph = $("placeholder"), cap = $("caption");
+  if (r.front_image_url) {
+    ph.style.display = "none";
+    img.classList.add("visible");
+    img.onerror = () => {
+      img.classList.remove("visible");
+      ph.textContent = "Image unavailable";
+      ph.style.display = "block";
+    };
+    img.src = r.front_image_url;
+  } else {
+    img.classList.remove("visible");
+    ph.textContent = "No image available";
+    ph.style.display = "block";
+  }
+  cap.style.display = "block";
+  $("c-name").textContent = r.card_name ?? r.card_id ?? "";
+  $("c-meta").textContent = [r.card_id, r.variant, r.condition, r.company]
+    .filter(Boolean).join(" \u00b7 ");
+}
+
+function render(rows) {
+  const tbody = $("tbody");
+  tbody.innerHTML = "";
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      `<td>${esc(r.card_id)}</td>` +
+      `<td>${esc(r.card_name)}</td>` +
+      `<td>${esc(r.rarity_code ?? "\u2014")}</td>` +
+      `<td>${esc(r.variant ?? "\u2014")}</td>` +
+      `<td>${esc(r.type ?? "\u2014")}</td>` +
+      `<td>${esc(r.condition ?? "\u2014")}</td>` +
+      `<td>${esc(r.company ?? "\u2014")}</td>` +
+      `<td>${yn(r.is_signed)}</td>` +
+      `<td class="num">${money(r.low)}</td>` +
+      `<td class="num">${money(r.mid)}</td>` +
+      `<td class="num">${money(r.high)}</td>` +
+      `<td class="num">${money(r.market)}</td>`;
+    tr.addEventListener("click", () => selectRow(tr, r));
+    tbody.appendChild(tr);
+  }
+}
+
+async function load() {
+  try {
+    const resp = await fetch("/api/prices");
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+    render(data.rows);
+    if (data.warning) {
+      const b = $("status");
+      b.className = "banner warning";
+      b.textContent = `Loaded cached prices, but a refresh failed: ${data.warning}`;
+    }
+  } catch (err) {
+    const b = $("status");
+    b.className = "banner error";
+    b.textContent = err.message;
+    $("tbody").innerHTML = `<tr><td colspan="12">${esc(err.message)}</td></tr>`;
+  }
+}
+load();
+</script>
 </body>
 </html>"""
 
 
 @app.get("/")
-def home():
+def index():
     return PAGE
 
 
