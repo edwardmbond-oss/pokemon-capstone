@@ -301,12 +301,12 @@ MENU = """<!doctype html>
     <p>Scroll through every card image &mdash; hover one to see its prices.</p>
     <span class="badge">Live</span>
   </a>
-  <div class="tile disabled">
+  <a class="tile" href="/analytics">
     <div class="icon">&#128202;</div>
     <h2>Card Analytics</h2>
-    <p>Trends, summaries, and insights across the card price data.</p>
-    <span class="badge">Coming soon</span>
-  </div>
+    <p>Scatter plots and filters over the price data.</p>
+    <span class="badge">Live</span>
+  </a>
 </div>
 </body>
 </html>"""
@@ -456,6 +456,175 @@ load();
 </html>"""
 
 
+ANALYTICS = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Analytics &mdash; Pokemon Card App</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
+  :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
+          --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { position:relative; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  header h1 { margin:0; font-size:1.4rem; font-family:"Pokemon Solid", system-ui, sans-serif; }
+  header p { margin:.25rem 0 0; color:var(--muted); font-size:.85rem; }
+  header .back { position:absolute; right:1.5rem; top:1.2rem; color:var(--muted);
+                 text-decoration:none; font-size:.85rem; border:1px solid var(--border);
+                 padding:.35rem .7rem; border-radius:8px; }
+  header .back:hover { color:var(--text); border-color:var(--accent); }
+  .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
+  .banner.error { display:block; background:#3a1e24; border:1px solid #7a3038; color:#ffb3ba; }
+  .filters { display:flex; flex-wrap:wrap; gap:1rem; padding:1rem 1.5rem 0; }
+  .filters label { display:flex; flex-direction:column; gap:.3rem; font-size:.7rem;
+                   text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .filters select { background:var(--panel); color:var(--text); border:1px solid var(--border);
+                    border-radius:8px; padding:.4rem .6rem; font-size:.85rem; min-width:130px; }
+  .filters select:focus { outline:1px solid var(--accent); }
+  .chart-wrap { background:var(--panel); border:1px solid var(--border); border-radius:16px;
+                margin:1.5rem; padding:1.25rem; }
+  .chart-wrap canvas { max-height:520px; }
+  .summary { color:var(--muted); font-size:.8rem; margin:0 0 .75rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>&#9889; Card Analytics</h1>
+  <p>Market price vs. grade across the collection</p>
+  <a class="back" href="/">&#8592; Menu</a>
+</header>
+<div id="status" class="banner"></div>
+<div class="filters">
+  <label>Condition<select id="f-condition"><option>All</option></select></label>
+  <label>Company<select id="f-company"><option>All</option></select></label>
+  <label>Variant<select id="f-variant"><option>All</option></select></label>
+  <label>Rarity<select id="f-rarity"><option>All</option></select></label>
+</div>
+<div class="chart-wrap">
+  <p class="summary" id="summary">Loading&hellip;</p>
+  <canvas id="chart"></canvas>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const FIELDS = ["condition", "company", "variant", "rarity_code"];
+const FILTER_IDS = { condition: "f-condition", company: "f-company",
+                     variant: "f-variant", rarity_code: "f-rarity" };
+let ALL = [];
+let chart = null;
+
+function distinct(rows, field) {
+  return [...new Set(rows.map((r) => r[field]).filter((v) => v != null && v !== ""))]
+    .sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
+}
+
+function populateFilters() {
+  for (const field of FIELDS) {
+    const sel = $(FILTER_IDS[field]);
+    const current = sel.value || "All";
+    const values = distinct(ALL, field);
+    sel.innerHTML = `<option>All</option>` +
+      values.map((v) => `<option${String(v) === current ? " selected" : ""}>${esc(v)}</option>`).join("");
+  }
+}
+
+function filteredRows() {
+  return ALL.filter((r) => FIELDS.every((field) => {
+    const v = $(FILTER_IDS[field]).value;
+    return v === "All" || String(r[field] ?? "") === v;
+  }));
+}
+
+function gradeLabels(rows) {
+  const vals = distinct(rows, "grade");
+  const na = vals.filter((v) => v === "N/A");
+  return [...vals.filter((v) => v !== "N/A"), ...na];
+}
+
+function render() {
+  const rows = filteredRows();
+  const labels = gradeLabels(rows);
+  const idx = new Map(labels.map((g, i) => [g, i]));
+  const points = rows.map((r) => {
+    const base = idx.get(r.grade ?? "N/A") ?? 0;
+    return { x: base + (Math.random() - 0.5) * 0.3, y: r.market, row: r };
+  });
+  $("summary").textContent = `${rows.length} of ${ALL.length} price entries \u00b7 ` +
+    (labels.length ? `grades: ${labels.join(", ")}` : "no grades to plot");
+  if (chart) chart.destroy();
+  chart = new Chart($("chart"), {
+    type: "scatter",
+    data: { datasets: [{ label: "Card price entry", data: points,
+                         backgroundColor: "rgba(247,201,72,.75)",
+                         borderColor: "#f7c948", radius: 5, hoverRadius: 7 }] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { min: -0.5, max: Math.max(0.5, labels.length - 0.5),
+             title: { display: true, text: "Grade", color: "#a8b0bd" },
+             ticks: { color: "#a8b0bd", stepSize: 1,
+                      callback: (v) => labels[v] ?? "" },
+             grid: { color: "#2e323c" } },
+        y: { beginAtZero: true,
+             title: { display: true, text: "Market price (USD)", color: "#a8b0bd" },
+             ticks: { color: "#a8b0bd", callback: (v) => "$" + Number(v).toFixed(2) },
+             grid: { color: "#2e323c" } }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: (items) => items[0].raw.row.card_name ?? items[0].raw.row.card_id,
+            label: (item) => {
+              const r = item.raw.row;
+              return [ `Grade: ${r.grade ?? "N/A"}`, `Market: $${Number(r.market).toFixed(2)}`,
+                       `Variant: ${r.variant ?? "\u2014"}`, `Condition: ${r.condition ?? "\u2014"}`,
+                       `Company: ${r.company ?? "\u2014"}`, `Rarity: ${r.rarity_code ?? "\u2014"}` ];
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
+for (const field of FIELDS) {
+  $(FILTER_IDS[field]).addEventListener("change", () => {
+    populateFilters();
+    render();
+  });
+}
+
+async function load() {
+  try {
+    const resp = await fetch("/api/prices");
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+    ALL = data.rows;
+    populateFilters();
+    render();
+    if (data.warning) {
+      const b = $("status");
+      b.className = "banner warning";
+      b.textContent = `Loaded cached prices, but a refresh failed: ${data.warning}`;
+    }
+  } catch (err) {
+    const b = $("status");
+    b.className = "banner error";
+    b.textContent = err.message;
+    $("summary").textContent = err.message;
+  }
+}
+load();
+</script>
+</body>
+</html>"""
+
+
 @app.get("/")
 def index():
     return MENU
@@ -469,6 +638,11 @@ def library():
 @app.get("/carousel")
 def carousel():
     return CAROUSEL
+
+
+@app.get("/analytics")
+def analytics():
+    return ANALYTICS
 
 
 if __name__ == "__main__":
