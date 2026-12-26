@@ -29,7 +29,7 @@ ORDER BY card_name, card_id, variant
 # Full-table results exceed the INLINE 26 MB statement limit, so the app
 # serves a deterministic per-card sample (every row of ~1 in 85 cards) and
 # reports the true total alongside it.
-TOTAL_QUERY = f"SELECT COUNT(*) AS total FROM {TABLE}"
+TOTAL_QUERY = "SELECT COUNT(*) AS total FROM " + TABLE
 
 _NUMERIC_TYPES = {"DOUBLE", "FLOAT", "INT", "LONG", "DECIMAL"}
 _cache = {"fetched_at": 0.0, "rows": None, "total": None, "error": None}
