@@ -19,10 +19,10 @@ WAREHOUSE_ID = "0617fb9f1ed139be"  # Serverless Starter Warehouse
 CACHE_TTL_SECONDS = 300
 
 QUERY = f"""
-SELECT card_id, card_name, rarity, variant, type, `condition`,
+SELECT card_id, card_name, rarity, variant, type, condition_or_grade,
        company, is_signed, low, high, market, front_image_url
 FROM {TABLE}
-ORDER BY card_name, card_id, variant, `condition`
+ORDER BY card_name, card_id, variant
 """
 
 _NUMERIC_TYPES = {"DOUBLE", "FLOAT", "INT", "LONG", "DECIMAL"}
@@ -166,7 +166,7 @@ PAGE = """<!doctype html>
     <table>
       <thead><tr>
         <th>Card ID</th><th>Card</th><th>Rarity</th><th>Variant</th><th>Type</th>
-        <th>Condition</th><th>Company</th><th>Signed</th>
+        <th>Cond / Grade</th><th>Company</th><th>Signed</th>
         <th>Low</th><th>High</th><th>Market</th>
       </tr></thead>
       <tbody id="tbody"><tr><td colspan="11">Loading card prices&hellip;</td></tr></tbody>
@@ -200,7 +200,7 @@ function selectRow(tr, r) {
   }
   cap.style.display = "block";
   $("c-name").textContent = r.card_name ?? r.card_id ?? "";
-  $("c-meta").textContent = [r.card_id, r.variant, r.condition, r.company]
+  $("c-meta").textContent = [r.card_id, r.variant, r.condition_or_grade, r.company]
     .filter(Boolean).join(" \u00b7 ");
 }
 
@@ -215,7 +215,7 @@ function render(rows) {
       `<td>${esc(r.rarity ?? "\\u2014")}</td>` +
       `<td>${esc(r.variant ?? "\u2014")}</td>` +
       `<td>${esc(r.type ?? "\u2014")}</td>` +
-      `<td>${esc(r.condition ?? "\u2014")}</td>` +
+      `<td>${esc(r.condition_or_grade ?? "\u2014")}</td>` +
       `<td>${esc(r.company ?? "\u2014")}</td>` +
       `<td>${yn(r.is_signed)}</td>` +
       `<td class="num">${money(r.low)}</td>` +
@@ -409,7 +409,7 @@ function showModal(slide, g) {
   slide.classList.add("active");
   const m = $("modal");
   const trs = g.rows.map((r) =>
-    `<tr><td>${esc(r.variant ?? dash)}</td><td>${esc(r.condition ?? dash)}</td>` +
+    `<tr><td>${esc(r.variant ?? dash)}</td><td>${esc(r.condition_or_grade ?? dash)}</td>` +
     `<td>${yn(r.is_signed)}</td>` +
     `<td class="num">${money(r.low)}</td><td class="num">${money(r.high)}</td>` +
     `<td class="num">${money(r.market)}</td></tr>`).join("");
@@ -417,7 +417,7 @@ function showModal(slide, g) {
   m.innerHTML =
     `<h3>${esc(g.card_name ?? g.card_id)}</h3>` +
     `<div class="meta">${esc(meta)}</div>` +
-    `<table><thead><tr><th>Variant</th><th>Cond</th><th>Signed</th>` +
+    `<table><thead><tr><th>Variant</th><th>Cond/Grade</th><th>Signed</th>` +
     `<th>Low</th><th>High</th><th>Market</th></tr></thead>` +
     `<tbody>${trs}</tbody></table>`;
   m.classList.add("visible");
@@ -499,7 +499,7 @@ ANALYTICS = """<!doctype html>
 </header>
 <div id="status" class="banner"></div>
 <div class="filters">
-  <label>Condition<select id="f-condition"><option>All</option></select></label>
+  <label>Cond / Grade<select id="f-condition-or-grade"><option>All</option></select></label>
   <label>Company<select id="f-company"><option>All</option></select></label>
   <label>Variant<select id="f-variant"><option>All</option></select></label>
   <label>Rarity<select id="f-rarity"><option>All</option></select></label>
@@ -510,8 +510,8 @@ ANALYTICS = """<!doctype html>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-const FIELDS = ["condition", "company", "variant", "rarity"];
-const FILTER_IDS = { condition: "f-condition", company: "f-company",
+const FIELDS = ["condition_or_grade", "company", "variant", "rarity"];
+const FILTER_IDS = { condition_or_grade: "f-condition-or-grade", company: "f-company",
                      variant: "f-variant", rarity: "f-rarity" };
 let ALL = [];
 let chart = null;
@@ -539,7 +539,7 @@ function filteredRows() {
 }
 
 function gradeLabels(rows) {
-  const vals = distinct(rows, "grade");
+  const vals = distinct(rows, "condition_or_grade");
   const na = vals.filter((v) => v === "N/A");
   return [...vals.filter((v) => v !== "N/A"), ...na];
 }
@@ -549,11 +549,11 @@ function render() {
   const labels = gradeLabels(rows);
   const idx = new Map(labels.map((g, i) => [g, i]));
   const points = rows.map((r) => {
-    const base = idx.get(r.grade ?? "N/A") ?? 0;
+    const base = idx.get(r.condition_or_grade ?? "N/A") ?? 0;
     return { x: base + (Math.random() - 0.5) * 0.3, y: r.market, row: r };
   });
   $("summary").textContent = `${rows.length} of ${ALL.length} price entries \u00b7 ` +
-    (labels.length ? `grades: ${labels.join(", ")}` : "no grades to plot");
+    (labels.length ? `values: ${labels.join(", ")}` : "no values to plot");
   if (chart) chart.destroy();
   chart = new Chart($("chart"), {
     type: "scatter",
@@ -565,7 +565,7 @@ function render() {
       maintainAspectRatio: false,
       scales: {
         x: { min: -0.5, max: Math.max(0.5, labels.length - 0.5),
-             title: { display: true, text: "Grade", color: "#a8b0bd" },
+             title: { display: true, text: "Condition / Grade", color: "#a8b0bd" },
              ticks: { color: "#a8b0bd", stepSize: 1,
                       callback: (v) => labels[v] ?? "" },
              grid: { color: "#2e323c" } },
@@ -581,8 +581,8 @@ function render() {
             title: (items) => items[0].raw.row.card_name ?? items[0].raw.row.card_id,
             label: (item) => {
               const r = item.raw.row;
-              return [ `Grade: ${r.grade ?? "N/A"}`, `Market: $${Number(r.market).toFixed(2)}`,
-                       `Variant: ${r.variant ?? "\u2014"}`, `Condition: ${r.condition ?? "\u2014"}`,
+              return [ `Cond/Grade: ${r.condition_or_grade ?? "\u2014"}`, `Market: $${Number(r.market).toFixed(2)}`,
+                       `Variant: ${r.variant ?? "\u2014"}`,
                        `Company: ${r.company ?? "\u2014"}`, `Rarity: ${r.rarity ?? "\u2014"}` ];
             }
           }
