@@ -9,6 +9,7 @@ import os
 import time
 
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.service.sql import Disposition
 from flask import Flask, jsonify
 
 app = Flask(__name__)
@@ -26,6 +27,11 @@ ORDER BY card_name, card_id, variant, `condition`
 
 _NUMERIC_TYPES = {"DOUBLE", "FLOAT", "INT", "LONG", "DECIMAL"}
 _cache = {"fetched_at": 0.0, "rows": None, "error": None}
+
+
+def _enum_str(v):
+    """SDK versions return enums or plain strings; normalize to the name."""
+    return v.value if hasattr(v, "value") else str(v)
 
 
 def fetch_card_prices(force: bool = False):
@@ -47,16 +53,18 @@ def fetch_card_prices(force: bool = False):
         stmt = execute(
             **{sql_kwarg: QUERY},
             warehouse_id=WAREHOUSE_ID,
-            disposition="INLINE",
+            disposition=Disposition.INLINE,
             wait_timeout="50s",
         )
-        if stmt.status.state != "SUCCEEDED":
+        if _enum_str(stmt.status.state) != "SUCCEEDED":
             message = (
-                stmt.status.error.message if stmt.status.error else stmt.status.state
+                stmt.status.error.message
+                if stmt.status.error
+                else _enum_str(stmt.status.state)
             )
             raise RuntimeError(f"Statement did not succeed: {message}")
         names = [column.name for column in stmt.manifest.schema.columns]
-        types = [column.type_name for column in stmt.manifest.schema.columns]
+        types = [_enum_str(column.type_name) for column in stmt.manifest.schema.columns]
         rows = []
         for values in stmt.result.data_array or []:
             row = {}
