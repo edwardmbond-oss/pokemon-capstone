@@ -101,14 +101,18 @@ PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pokemon Card Prices</title>
+<title>Card Library &mdash; Pokemon Card App</title>
 <style>
   :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
           --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text);
          font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  header { position:relative; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  header .back { position:absolute; right:1.5rem; top:1.2rem; color:var(--muted);
+                 text-decoration:none; font-size:.85rem; border:1px solid var(--border);
+                 padding:.35rem .7rem; border-radius:8px; }
+  header .back:hover { color:var(--text); border-color:var(--accent); }
   header h1 { margin:0; font-size:1.4rem; }
   header p { margin:.25rem 0 0; color:var(--muted); font-size:.85rem; }
   .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
@@ -143,8 +147,9 @@ PAGE = """<!doctype html>
 </head>
 <body>
 <header>
-  <h1>&#9889; Pokemon Card Prices</h1>
+  <h1>&#9889; Card Library</h1>
   <p>USD market prices from pokemon.gold.card_prices &mdash; click a row to preview the card</p>
+  <a class="back" href="/">&#8592; Menu</a>
 </header>
 <div id="status" class="banner"></div>
 <div class="layout">
@@ -244,8 +249,68 @@ load();
 </html>"""
 
 
+MENU = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pokemon Card App</title>
+<style>
+  :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
+          --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         display:flex; flex-direction:column; }
+  header { padding: 1.5rem 2rem; border-bottom: 1px solid var(--border); }
+  header h1 { margin:0; font-size:1.6rem; }
+  header p { margin:.25rem 0 0; color:var(--muted); font-size:.9rem; }
+  .menu { flex:1; display:flex; gap:1.5rem; padding:2rem; align-items:stretch;
+          justify-content:center; flex-wrap:wrap; }
+  .tile { display:block; width:280px; padding:1.5rem; background:var(--panel);
+          border:1px solid var(--border); border-radius:16px;
+          color:var(--text); text-decoration:none; transition:transform .1s, border-color .1s; }
+  a.tile:hover { transform:translateY(-3px); border-color:var(--accent); }
+  .tile .icon { font-size:2rem; }
+  .tile h2 { margin:.75rem 0 .5rem; font-size:1.15rem; }
+  .tile p { margin:0; color:var(--muted); font-size:.85rem; line-height:1.4; }
+  .tile.disabled { opacity:.55; cursor:default; }
+  .badge { display:inline-block; margin-top:1rem; padding:.25rem .6rem; border-radius:999px;
+           font-size:.7rem; text-transform:uppercase; letter-spacing:.05em;
+           background:#2e2a1a; color:var(--accent); }
+  .tile.disabled .badge { background:#262a33; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>&#9889; Pokemon Card App</h1>
+  <p>Browse and analyze Pokemon card market prices</p>
+</header>
+<div class="menu">
+  <a class="tile" href="/library">
+    <div class="icon">&#128218;</div>
+    <h2>Card Library</h2>
+    <p>USD price table for every card &mdash; select a row to preview its image.</p>
+    <span class="badge">Live</span>
+  </a>
+  <div class="tile disabled">
+    <div class="icon">&#128202;</div>
+    <h2>Card Analytics</h2>
+    <p>Trends, summaries, and insights across the card price data.</p>
+    <span class="badge">Coming soon</span>
+  </div>
+</div>
+</body>
+</html>"""
+
+
 @app.get("/")
 def index():
+    return MENU
+
+
+@app.get("/library")
+def library():
     return PAGE
 
 
