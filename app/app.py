@@ -19,7 +19,7 @@ WAREHOUSE_ID = "0617fb9f1ed139be"  # Serverless Starter Warehouse
 CACHE_TTL_SECONDS = 300
 
 QUERY = f"""
-SELECT card_id, card_name, rarity_code, variant, type, `condition`,
+SELECT card_id, card_name, rarity, variant, type, `condition`,
        company, is_signed, low, high, market, front_image_url
 FROM {TABLE}
 ORDER BY card_name, card_id, variant, `condition`
@@ -212,7 +212,7 @@ function render(rows) {
     tr.innerHTML =
       `<td>${esc(r.card_id)}</td>` +
       `<td>${esc(r.card_name)}</td>` +
-      `<td>${esc(r.rarity_code ?? "\u2014")}</td>` +
+      `<td>${esc(r.rarity ?? "\\u2014")}</td>` +
       `<td>${esc(r.variant ?? "\u2014")}</td>` +
       `<td>${esc(r.type ?? "\u2014")}</td>` +
       `<td>${esc(r.condition ?? "\u2014")}</td>` +
@@ -413,7 +413,7 @@ function showModal(slide, g) {
     `<td>${yn(r.is_signed)}</td>` +
     `<td class="num">${money(r.low)}</td><td class="num">${money(r.high)}</td>` +
     `<td class="num">${money(r.market)}</td></tr>`).join("");
-  const meta = [g.card_id, g.rows[0].rarity_code].filter(Boolean).map(esc).join(" \u00b7 ");
+  const meta = [g.card_id, g.rows[0].rarity].filter(Boolean).map(esc).join(" \u00b7 ");
   m.innerHTML =
     `<h3>${esc(g.card_name ?? g.card_id)}</h3>` +
     `<div class="meta">${esc(meta)}</div>` +
@@ -510,9 +510,9 @@ ANALYTICS = """<!doctype html>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-const FIELDS = ["condition", "company", "variant", "rarity_code"];
+const FIELDS = ["condition", "company", "variant", "rarity"];
 const FILTER_IDS = { condition: "f-condition", company: "f-company",
-                     variant: "f-variant", rarity_code: "f-rarity" };
+                     variant: "f-variant", rarity: "f-rarity" };
 let ALL = [];
 let chart = null;
 
@@ -583,7 +583,7 @@ function render() {
               const r = item.raw.row;
               return [ `Grade: ${r.grade ?? "N/A"}`, `Market: $${Number(r.market).toFixed(2)}`,
                        `Variant: ${r.variant ?? "\u2014"}`, `Condition: ${r.condition ?? "\u2014"}`,
-                       `Company: ${r.company ?? "\u2014"}`, `Rarity: ${r.rarity_code ?? "\u2014"}` ];
+                       `Company: ${r.company ?? "\u2014"}`, `Rarity: ${r.rarity ?? "\u2014"}` ];
             }
           }
         }
