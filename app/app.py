@@ -113,7 +113,8 @@ PAGE = """<!doctype html>
                  text-decoration:none; font-size:.85rem; border:1px solid var(--border);
                  padding:.35rem .7rem; border-radius:8px; }
   header .back:hover { color:var(--text); border-color:var(--accent); }
-  header h1 { margin:0; font-size:1.4rem; }
+  @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
+  header h1 { margin:0; font-size:1.4rem; font-family:"Pokemon Solid", system-ui, sans-serif; }
   header p { margin:.25rem 0 0; color:var(--muted); font-size:.85rem; }
   .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
   .banner.error { display:block; background:#3a1e24; border:1px solid #7a3038; color:#ffb3ba; }
@@ -263,7 +264,8 @@ MENU = """<!doctype html>
          font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
          display:flex; flex-direction:column; }
   header { padding: 1.5rem 2rem; border-bottom: 1px solid var(--border); }
-  header h1 { margin:0; font-size:1.6rem; }
+  @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
+  header h1 { margin:0; font-size:1.6rem; font-family:"Pokemon Solid", system-ui, sans-serif; }
   header p { margin:.25rem 0 0; color:var(--muted); font-size:.9rem; }
   .menu { flex:1; display:flex; gap:1.5rem; padding:2rem; align-items:stretch;
           justify-content:center; flex-wrap:wrap; }
@@ -272,7 +274,7 @@ MENU = """<!doctype html>
           color:var(--text); text-decoration:none; transition:transform .1s, border-color .1s; }
   a.tile:hover { transform:translateY(-3px); border-color:var(--accent); }
   .tile .icon { font-size:2rem; }
-  .tile h2 { margin:.75rem 0 .5rem; font-size:1.15rem; }
+  .tile h2 { margin:.75rem 0 .5rem; font-size:1.15rem; font-family:"Pokemon Solid", system-ui, sans-serif; letter-spacing:.02em; }
   .tile p { margin:0; color:var(--muted); font-size:.85rem; line-height:1.4; }
   .tile.disabled { opacity:.55; cursor:default; }
   .badge { display:inline-block; margin-top:1rem; padding:.25rem .6rem; border-radius:999px;
