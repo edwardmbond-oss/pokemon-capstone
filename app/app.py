@@ -22,11 +22,17 @@ QUERY = f"""
 SELECT card_id, card_name, rarity, variant, type, condition_or_grade,
        company, is_signed, low, high, market, front_image_url
 FROM {TABLE}
+WHERE abs(hash(card_id)) % 85 = 0
 ORDER BY card_name, card_id, variant
 """
 
+# Full-table results exceed the INLINE 26 MB statement limit, so the app
+# serves a deterministic per-card sample (every row of ~1 in 85 cards) and
+# reports the true total alongside it.
+TOTAL_QUERY = f"SELECT COUNT(*) AS total FROM {TABLE}"
+
 _NUMERIC_TYPES = {"DOUBLE", "FLOAT", "INT", "LONG", "DECIMAL"}
-_cache = {"fetched_at": 0.0, "rows": None, "error": None}
+_cache = {"fetched_at": 0.0, "rows": None, "total": None, "error": None}
 
 
 def _enum_str(v):
@@ -44,7 +50,7 @@ def fetch_card_prices(force: bool = False):
     ):
         return _cache["rows"], _cache["error"]
 
-    rows, error = None, None
+    rows, error, total = None, None, None
     try:
         w = WorkspaceClient()
         # SDK versions differ: newer use sql=, older use statement=.
@@ -78,11 +84,19 @@ def fetch_card_prices(force: bool = False):
                 else:
                     row[name] = value
             rows.append(row)
+        total_stmt = execute(
+            **{sql_kwarg: TOTAL_QUERY},
+            warehouse_id=WAREHOUSE_ID,
+            disposition=Disposition.INLINE,
+            wait_timeout="50s",
+        )
+        if _enum_str(total_stmt.status.state) == "SUCCEEDED":
+            total = int(float(total_stmt.result.data_array[0][0]))
     except Exception as exc:  # surface any error to the UI instead of crashing
         error = str(exc)
 
     if rows is not None:
-        _cache.update(fetched_at=now, rows=rows, error=error)
+        _cache.update(fetched_at=now, rows=rows, total=total, error=error)
         return rows, error
     # Failed refresh: fall back to stale rows if we have them.
     return _cache["rows"], error or "Failed to load card prices"
@@ -93,7 +107,8 @@ def api_prices():
     rows, error = fetch_card_prices()
     if rows is None:
         return jsonify({"error": error}), 502
-    return jsonify({"rows": rows, "count": len(rows), "warning": error})
+    return jsonify({"rows": rows, "count": len(rows),
+                     "total": _cache.get("total"), "warning": error})
 
 
 PAGE = """<!doctype html>
@@ -149,7 +164,7 @@ PAGE = """<!doctype html>
 <body>
 <header>
   <h1>&#9889; Card Library</h1>
-  <p>USD market prices from pokemon.gold.card_prices &mdash; click a row to preview the card</p>
+  <p>USD market prices from pokemon.gold.card_prices &mdash; representative sample; click a row to preview the card</p>
   <a class="back" href="/">&#8592; Menu</a>
 </header>
 <div id="status" class="banner"></div>
@@ -377,6 +392,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
 const money = (v) => (v == null ? "\\u2014" : "$" + Number(v).toFixed(2));
 const yn = (v) => (v == null ? "\\u2014" : v ? '<span class="yes">Yes</span>' : "No");
 const dash = "\\u2014";
+let TOTAL = 0;
 
 function build(rows) {
   const groups = new Map();
@@ -401,7 +417,8 @@ function build(rows) {
     slide.addEventListener("mouseleave", hideModal);
     strip.appendChild(slide);
   }
-  $("hint").textContent = groups.size + " cards \u2014 scroll sideways, hover a card for its price details";
+  $("hint").textContent = groups.size + " cards (sample of " + TOTAL +
+    " price entries) \u2014 scroll sideways, hover a card for its price details";
 }
 
 function showModal(slide, g) {
@@ -437,6 +454,7 @@ async function load() {
     const resp = await fetch("/api/prices");
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+    TOTAL = data.total ?? data.rows.length;
     build(data.rows);
     if (data.warning) {
       const b = $("status");
@@ -514,6 +532,7 @@ const FIELDS = ["condition_or_grade", "company", "variant", "rarity"];
 const FILTER_IDS = { condition_or_grade: "f-condition-or-grade", company: "f-company",
                      variant: "f-variant", rarity: "f-rarity" };
 let ALL = [];
+let TOTAL = 0;
 let chart = null;
 
 function distinct(rows, field) {
@@ -552,7 +571,8 @@ function render() {
     const base = idx.get(r.condition_or_grade ?? "N/A") ?? 0;
     return { x: base + (Math.random() - 0.5) * 0.3, y: r.market, row: r };
   });
-  $("summary").textContent = `${rows.length} of ${ALL.length} price entries \u00b7 ` +
+  $("summary").textContent = `${rows.length} of ${ALL.length} sampled price entries ` +
+    `(sampled from ${TOTAL} in the full collection) \u00b7 ` +
     (labels.length ? `values: ${labels.join(", ")}` : "no values to plot");
   if (chart) chart.destroy();
   chart = new Chart($("chart"), {
@@ -605,6 +625,7 @@ async function load() {
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
     ALL = data.rows;
+    TOTAL = data.total ?? ALL.length;
     populateFilters();
     render();
     if (data.warning) {
