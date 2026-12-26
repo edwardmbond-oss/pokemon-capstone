@@ -5,6 +5,7 @@ Apps) and queries the gold table through the Databricks SDK statement
 execution API on the workspace SQL warehouse.
 """
 import inspect
+import json
 import os
 import time
 
@@ -30,6 +31,18 @@ ORDER BY card_name, card_id, variant
 # serves a deterministic per-card sample (every row of ~1 in 85 cards) and
 # reports the true total alongside it.
 TOTAL_QUERY = "SELECT COUNT(*) AS total FROM " + TABLE
+
+# One row per card over the FULL table (aggregated in SQL, so the result
+# stays far below the INLINE byte limit): average market price plus the
+# card's distinct conditions/grades, companies, and variants as arrays.
+ANALYTICS_QUERY = (
+    "SELECT card_id, MAX(card_name) AS card_name, MAX(rarity) AS rarity, "
+    "ROUND(AVG(market), 2) AS avg_market, COUNT(*) AS entries, "
+    "COLLECT_SET(condition_or_grade) AS condition_or_grade, "
+    "COLLECT_SET(company) AS company, "
+    "COLLECT_SET(variant) AS variant "
+    "FROM " + TABLE + " GROUP BY card_id"
+)
 
 _NUMERIC_TYPES = {"DOUBLE", "FLOAT", "INT", "LONG", "DECIMAL"}
 _cache = {"fetched_at": 0.0, "rows": None, "total": None, "error": None}
@@ -109,6 +122,76 @@ def api_prices():
         return jsonify({"error": error}), 502
     return jsonify({"rows": rows, "count": len(rows),
                      "total": _cache.get("total"), "warning": error})
+
+
+_analytics_cache = {"fetched_at": 0.0, "cards": None, "error": None}
+
+
+def fetch_analytics(force: bool = False):
+    """Return (cards, error); one aggregated row per card, cached 5 min."""
+    now = time.time()
+    if (
+        not force
+        and _analytics_cache["cards"] is not None
+        and now - _analytics_cache["fetched_at"] < CACHE_TTL_SECONDS
+    ):
+        return _analytics_cache["cards"], _analytics_cache["error"]
+
+    cards, error = None, None
+    try:
+        w = WorkspaceClient()
+        execute = w.statement_execution.execute_statement
+        sql_kwarg = "sql" if "sql" in inspect.signature(execute).parameters else "statement"
+        stmt = execute(
+            **{sql_kwarg: ANALYTICS_QUERY},
+            warehouse_id=WAREHOUSE_ID,
+            disposition=Disposition.INLINE,
+            wait_timeout="50s",
+        )
+        if _enum_str(stmt.status.state) != "SUCCEEDED":
+            message = (
+                stmt.status.error.message
+                if stmt.status.error
+                else _enum_str(stmt.status.state)
+            )
+            raise RuntimeError(f"Statement did not succeed: {message}")
+        names = [column.name for column in stmt.manifest.schema.columns]
+        types = [_enum_str(column.type_name) for column in stmt.manifest.schema.columns]
+        cards = []
+        for values in stmt.result.data_array or []:
+            row = {}
+            for name, type_name, value in zip(names, types, values):
+                if value is None:
+                    row[name] = None
+                elif type_name == "BOOLEAN":
+                    row[name] = str(value).lower() == "true"
+                elif type_name in _NUMERIC_TYPES:
+                    row[name] = float(value)
+                elif type_name == "ARRAY":
+                    try:
+                        row[name] = json.loads(value)
+                    except (ValueError, TypeError):
+                        row[name] = []
+                else:
+                    row[name] = value
+            cards.append(row)
+    except Exception as exc:
+        error = str(exc)
+
+    if cards is not None:
+        _analytics_cache.update(fetched_at=now, cards=cards, error=error)
+        return cards, error
+    return _analytics_cache["cards"], error or "Failed to load card analytics"
+
+
+@app.get("/api/analytics")
+def api_analytics():
+    cards, error = fetch_analytics()
+    if cards is None:
+        return jsonify({"error": error}), 502
+    total_entries = sum(int(c.get("entries") or 0) for c in cards)
+    return jsonify({"cards": cards, "count": len(cards),
+                     "total_entries": total_entries, "warning": error})
 
 
 PAGE = """<!doctype html>
@@ -512,7 +595,7 @@ ANALYTICS = """<!doctype html>
 <body>
 <header>
   <h1>&#9889; Card Analytics</h1>
-  <p>Market price vs. grade across the collection</p>
+  <p>Average market price vs. rarity &mdash; every card in the collection</p>
   <a class="back" href="/">&#8592; Menu</a>
 </header>
 <div id="status" class="banner"></div>
@@ -531,12 +614,17 @@ const $ = (id) => document.getElementById(id);
 const FIELDS = ["condition_or_grade", "company", "variant", "rarity"];
 const FILTER_IDS = { condition_or_grade: "f-condition-or-grade", company: "f-company",
                      variant: "f-variant", rarity: "f-rarity" };
-let ALL = [];
-let TOTAL = 0;
+let ALL = [];          // one entry per card
+let TOTAL_ENTRIES = 0;
 let chart = null;
 
-function distinct(rows, field) {
-  return [...new Set(rows.map((r) => r[field]).filter((v) => v != null && v !== ""))]
+function fieldValues(cards, field) {
+  const set = new Set();
+  for (const c of cards) {
+    if (field === "rarity") set.add(c.rarity ?? "N/A");
+    else for (const v of c[field] || []) set.add(v);
+  }
+  return [...set].filter((v) => v != null && v !== "")
     .sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
 }
 
@@ -544,53 +632,60 @@ function populateFilters() {
   for (const field of FIELDS) {
     const sel = $(FILTER_IDS[field]);
     const current = sel.value || "All";
-    const values = distinct(ALL, field);
+    const values = fieldValues(ALL, field);
     sel.innerHTML = `<option>All</option>` +
       values.map((v) => `<option${String(v) === current ? " selected" : ""}>${esc(v)}</option>`).join("");
   }
 }
 
 function filteredRows() {
-  return ALL.filter((r) => FIELDS.every((field) => {
+  return ALL.filter((c) => FIELDS.every((field) => {
     const v = $(FILTER_IDS[field]).value;
-    return v === "All" || String(r[field] ?? "") === v;
+    if (v === "All") return true;
+    if (field === "rarity") return (c.rarity ?? "N/A") === v;
+    return (c[field] || []).includes(v);
   }));
 }
 
-function gradeLabels(rows) {
-  const vals = distinct(rows, "condition_or_grade");
+function rarityLabels(cards) {
+  const vals = [...new Set(cards.map((c) => c.rarity ?? "N/A"))]
+    .sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
   const na = vals.filter((v) => v === "N/A");
   return [...vals.filter((v) => v !== "N/A"), ...na];
 }
 
 function render() {
-  const rows = filteredRows();
-  const labels = gradeLabels(rows);
-  const idx = new Map(labels.map((g, i) => [g, i]));
-  const points = rows.map((r) => {
-    const base = idx.get(r.condition_or_grade ?? "N/A") ?? 0;
-    return { x: base + (Math.random() - 0.5) * 0.3, y: r.market, row: r };
-  });
-  $("summary").textContent = `${rows.length} of ${ALL.length} sampled price entries ` +
-    `(sampled from ${TOTAL} in the full collection) \u00b7 ` +
-    (labels.length ? `values: ${labels.join(", ")}` : "no values to plot");
+  const cards = filteredRows();
+  const labels = rarityLabels(cards);
+  const idx = new Map(labels.map((r, i) => [r, i]));
+  const points = cards
+    .filter((c) => c.avg_market != null)
+    .map((c) => ({
+      x: (idx.get(c.rarity ?? "N/A") ?? 0) + (Math.random() - 0.5) * 0.3,
+      y: c.avg_market, row: c
+    }));
+  const entries = cards.reduce((s, c) => s + (c.entries || 0), 0);
+  $("summary").textContent =
+    `${cards.length} of ${ALL.length} cards \u00b7 ` +
+    `${entries} of ${TOTAL_ENTRIES} price entries \u00b7 ` +
+    (labels.length ? `rarities: ${labels.join(", ")}` : "no rarities to plot");
   if (chart) chart.destroy();
   chart = new Chart($("chart"), {
     type: "scatter",
-    data: { datasets: [{ label: "Card price entry", data: points,
+    data: { datasets: [{ label: "Card", data: points,
                          backgroundColor: "rgba(247,201,72,.75)",
-                         borderColor: "#f7c948", radius: 5, hoverRadius: 7 }] },
+                         borderColor: "#f7c948", radius: 2, hoverRadius: 5 }] },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       scales: {
         x: { min: -0.5, max: Math.max(0.5, labels.length - 0.5),
-             title: { display: true, text: "Condition / Grade", color: "#a8b0bd" },
+             title: { display: true, text: "Rarity", color: "#a8b0bd" },
              ticks: { color: "#a8b0bd", stepSize: 1,
                       callback: (v) => labels[v] ?? "" },
              grid: { color: "#2e323c" } },
         y: { beginAtZero: true,
-             title: { display: true, text: "Market price (USD)", color: "#a8b0bd" },
+             title: { display: true, text: "Average market price (USD)", color: "#a8b0bd" },
              ticks: { color: "#a8b0bd", callback: (v) => "$" + Number(v).toFixed(2) },
              grid: { color: "#2e323c" } }
       },
@@ -600,10 +695,11 @@ function render() {
           callbacks: {
             title: (items) => items[0].raw.row.card_name ?? items[0].raw.row.card_id,
             label: (item) => {
-              const r = item.raw.row;
-              return [ `Cond/Grade: ${r.condition_or_grade ?? "\u2014"}`, `Market: $${Number(r.market).toFixed(2)}`,
-                       `Variant: ${r.variant ?? "\u2014"}`,
-                       `Company: ${r.company ?? "\u2014"}`, `Rarity: ${r.rarity ?? "\u2014"}` ];
+              const c = item.raw.row;
+              return [ `Rarity: ${c.rarity ?? "N/A"}`,
+                       `Avg market: $${Number(c.avg_market).toFixed(2)}`,
+                       `${c.entries} price entries`,
+                       `Variants: ${(c.variant || []).join(", ") || "\u2014"}` ];
             }
           }
         }
@@ -621,11 +717,11 @@ for (const field of FIELDS) {
 
 async function load() {
   try {
-    const resp = await fetch("/api/prices");
+    const resp = await fetch("/api/analytics");
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
-    ALL = data.rows;
-    TOTAL = data.total ?? ALL.length;
+    ALL = data.cards;
+    TOTAL_ENTRIES = data.total_entries ?? 0;
     populateFilters();
     render();
     if (data.warning) {
