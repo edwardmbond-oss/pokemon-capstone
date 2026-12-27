@@ -611,6 +611,8 @@ ANALYTICS = """<!doctype html>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const FIELDS = ["condition_or_grade", "company", "variant", "rarity"];
 const FILTER_IDS = { condition_or_grade: "f-condition-or-grade", company: "f-company",
                      variant: "f-variant", rarity: "f-rarity" };
