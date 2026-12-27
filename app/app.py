@@ -11,7 +11,7 @@ import time
 
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.sql import Disposition
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
@@ -192,6 +192,92 @@ def api_analytics():
     total_entries = sum(int(c.get("entries") or 0) for c in cards)
     return jsonify({"cards": cards, "count": len(cards),
                      "total_entries": total_entries, "warning": error})
+
+
+def _sql_string(value):
+    """Render a user-supplied value as a safe SQL string literal."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _sql_equals(column, value):
+    """Equality predicate; the UI label 'N/A' means SQL NULL in the data."""
+    if value == "N/A":
+        return column + " IS NULL"
+    return column + " = " + _sql_string(value)
+
+
+FORECAST_BASE = (
+    "SELECT COUNT(*) AS n, COUNT(DISTINCT card_id) AS cards, "
+    "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY market) AS low, "
+    "PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY market) AS market, "
+    "PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY market) AS high "
+    "FROM " + TABLE + " WHERE "
+)
+
+
+@app.get("/api/forecast")
+def api_forecast():
+    """Estimate market/low/high price percentiles for a card + attributes."""
+    card = (request.args.get("card") or "").strip()
+    rarity = (request.args.get("rarity") or "").strip()
+    ctype = (request.args.get("type") or "").strip()
+    cond = (request.args.get("condition_or_grade") or "").strip()
+    if not card:
+        return jsonify({"error": "Enter a card name to estimate"}), 400
+
+    like = _sql_string("%" + card + "%")
+    name_pred = "(card_name ILIKE " + like + " OR card_id ILIKE " + like + ")"
+
+    tier1 = [name_pred]
+    tier2 = [name_pred]
+    if rarity:
+        tier1.append(_sql_equals("rarity", rarity))
+    if ctype:
+        tier1.append(_sql_equals("type", ctype))
+    if cond:
+        tier1.append(_sql_equals("condition_or_grade", cond))
+        tier2.append(_sql_equals("condition_or_grade", cond))
+
+    tiers = [("card + filters", tier1)]
+    if cond:
+        tiers.append(("card + condition", tier2))
+    tiers.append(("card only", [name_pred]))
+
+    try:
+        w = WorkspaceClient()
+        execute = w.statement_execution.execute_statement
+        sql_kwarg = "sql" if "sql" in inspect.signature(execute).parameters else "statement"
+        for label, preds in tiers:
+            stmt = execute(
+                **{sql_kwarg: FORECAST_BASE + " AND ".join(preds)},
+                warehouse_id=WAREHOUSE_ID,
+                disposition=Disposition.INLINE,
+                wait_timeout="50s",
+            )
+            if _enum_str(stmt.status.state) != "SUCCEEDED":
+                message = (
+                    stmt.status.error.message
+                    if stmt.status.error
+                    else _enum_str(stmt.status.state)
+                )
+                raise RuntimeError("Statement did not succeed: " + message)
+            vals = stmt.result.data_array or []
+            if not vals:
+                continue
+            n, cards, low, market, high = vals[0]
+            if not n or int(n) == 0:
+                continue
+            return jsonify({
+                "tier": label,
+                "matched": int(n),
+                "cards": int(cards),
+                "market": float(market) if market is not None else None,
+                "low": float(low) if low is not None else None,
+                "high": float(high) if high is not None else None,
+            })
+        return jsonify({"error": "No prices found for a card matching '" + card + "'"}), 404
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
 
 
 PAGE = """<!doctype html>
@@ -590,6 +676,23 @@ ANALYTICS = """<!doctype html>
                 margin:1.5rem; padding:1.25rem; }
   .chart-wrap canvas { max-height:520px; }
   .summary { color:var(--muted); font-size:.8rem; margin:0 0 .75rem; }
+  .estimator { background:var(--panel); border:1px solid var(--border); border-radius:16px;
+               margin:0 1.5rem 1.5rem; padding:1.25rem; }
+  .estimator h2 { margin:0 0 1rem; font-size:.75rem; text-transform:uppercase;
+                  letter-spacing:.05em; color:var(--muted); }
+  .estimator .row { display:flex; flex-wrap:wrap; gap:1rem; align-items:flex-end; }
+  .estimator label { display:flex; flex-direction:column; gap:.3rem; font-size:.7rem;
+                     text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .estimator input[type=text], .estimator select {
+              background:var(--panel); color:var(--text); border:1px solid var(--border);
+              border-radius:8px; padding:.4rem .6rem; font-size:.85rem; min-width:130px; }
+  .estimator input[type=text] { min-width:220px; }
+  .estimator input:focus, .estimator select:focus { outline:1px solid var(--accent); }
+  .estimator button { background:#2e2a1a; color:var(--accent); border:1px solid var(--accent);
+              border-radius:8px; padding:.45rem 1rem; font-size:.85rem; cursor:pointer; }
+  .estimator button:hover { background:var(--accent); color:#16181d; }
+  .estimator .result { margin:1rem 0 0; font-size:.9rem; }
+  .estimator .result .nums { font-weight:600; }
 </style>
 </head>
 <body>
@@ -608,6 +711,17 @@ ANALYTICS = """<!doctype html>
 <div class="chart-wrap">
   <p class="summary" id="summary">Loading&hellip;</p>
   <canvas id="chart"></canvas>
+</div>
+<div class="estimator">
+  <h2>Price Estimator</h2>
+  <div class="row">
+    <label>Card name<input type="text" id="e-card" placeholder="e.g. Charizard"></label>
+    <label>Type<select id="e-type"><option value="">Any</option><option>raw</option><option>graded</option></select></label>
+    <label>Rarity<select id="e-rarity"><option value="">Any</option></select></label>
+    <label>Cond / Grade<select id="e-cond"><option value="">Any</option></select></label>
+    <button id="e-go">Estimate</button>
+  </div>
+  <p class="result" id="e-result">Enter a card name and any options, then press Estimate.</p>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -717,6 +831,45 @@ for (const field of FIELDS) {
   });
 }
 
+function populateEstimator() {
+  const fill = (id, values) => {
+    const sel = $(id);
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">Any</option>` +
+      values.map((v) => `<option${String(v) === cur ? " selected" : ""}>${esc(v)}</option>`).join("");
+  };
+  fill("e-rarity", fieldValues(ALL, "rarity"));
+  fill("e-cond", fieldValues(ALL, "condition_or_grade"));
+}
+
+async function estimate() {
+  const out = $("e-result");
+  const card = $("e-card").value.trim();
+  if (!card) { out.textContent = "Enter a card name first."; return; }
+  const params = new URLSearchParams({
+    card: card,
+    type: $("e-type").value,
+    rarity: $("e-rarity").value,
+    condition_or_grade: $("e-cond").value,
+  });
+  out.textContent = "Estimating\u2026";
+  try {
+    const resp = await fetch("/api/forecast?" + params.toString());
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+    const money = (v) => v == null ? "\u2014" : "$" + Number(v).toFixed(2);
+    out.innerHTML =
+      `Estimated market: <span class="nums">${money(data.market)}</span> \u00b7 ` +
+      `Low: <span class="nums">${money(data.low)}</span> \u00b7 ` +
+      `High: <span class="nums">${money(data.high)}</span> \u00b7 ` +
+      `based on ${data.matched} price entries across ${data.cards} card(s)` +
+      (data.tier && data.tier !== "card + filters" ? ` (relaxed match: ${esc(data.tier)})` : "");
+  } catch (err) {
+    out.textContent = err.message;
+  }
+}
+$("e-go").addEventListener("click", estimate);
+
 async function load() {
   try {
     const resp = await fetch("/api/analytics");
@@ -725,6 +878,7 @@ async function load() {
     ALL = data.cards;
     TOTAL_ENTRIES = data.total_entries ?? 0;
     populateFilters();
+    populateEstimator();
     render();
     if (data.warning) {
       const b = $("status");
