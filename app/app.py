@@ -202,15 +202,15 @@ def api_analytics():
 GRADED_WHERE = (" FROM " + TABLE + " WHERE type = 'graded' AND "
                 "condition_or_grade RLIKE '^[0-9]+(\\.[0-9]+)?$'")
 
-# Scatter: one bubble per (grade, log-spaced price bucket). Buckets are
+# Scatter: one bubble per (company, grade, log-spaced price bucket). Buckets are
 # 1/6 of a natural-log unit wide (~18% price steps), which keeps ~246k
 # graded rows down to ~1k points; COUNT(*) is the bubble weight.
 GRADED_SCATTER_QUERY = (
-    "SELECT CAST(condition_or_grade AS DOUBLE) AS grade, "
+    "SELECT company, CAST(condition_or_grade AS DOUBLE) AS grade, "
     "ROUND(EXP((FLOOR(LN(GREATEST(market, 0.01)) * 6) + 0.5) / 6), 4) AS price, "
     "COUNT(*) AS n" + GRADED_WHERE +
-    " GROUP BY CAST(condition_or_grade AS DOUBLE), "
-    "FLOOR(LN(GREATEST(market, 0.01)) * 6) ORDER BY 1, 2"
+    " GROUP BY company, CAST(condition_or_grade AS DOUBLE), "
+    "FLOOR(LN(GREATEST(market, 0.01)) * 6) ORDER BY 1, 2, 3"
 )
 
 # Bar chart: how many graded cards received each numeric grade.
@@ -449,13 +449,23 @@ PAGE = """<!doctype html>
   tbody tr:hover { background:#f2f4fa; }
   tbody tr.selected { background:#fdf6dd; outline:1px solid var(--accent); }
   td.num { text-align:right; font-variant-numeric: tabular-nums; }
+.pokeball { width:1em; height:1em; vertical-align:-0.1em; margin-right:.3rem; }
+  thead th.sortable { cursor:pointer; user-select:none; }
+  thead th.sortable:hover { color:var(--text); }
+  .sort-ind { font-size:.65rem; margin-left:.2rem; }
+  .filter-row th { background:#f7f8fc; padding:.3rem .35rem; border-bottom:1px solid var(--border); }
+  .filter-row input, .filter-row select { width:100%; min-width:60px; max-width:110px;
+    font-size:.68rem; padding:.22rem .3rem; border:1px solid #d5dae6; border-radius:6px;
+    background:#fff; color:var(--text); }
+  .filter-row input.num-min, .filter-row input.num-max { width:52px; }
+  .view-count { color:var(--muted); font-size:.75rem; padding:.4rem .7rem; display:block; }
   .yes { color:#1e7d3c; }
 </style>
 </head>
 <body>
 <div class="overlay"></div>
 <header>
-  <h1>&#9889; Card Library</h1>
+  <h1><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg> Card Library</h1>
   <p>USD market prices from pokemon.gold.card_prices &mdash; representative sample; click a row to preview the card</p>
   <a class="back" href="/">&#8592; Menu</a>
 </header>
@@ -470,12 +480,9 @@ PAGE = """<!doctype html>
     </div>
   </aside>
   <main class="table-wrap">
+    <span class="view-count" id="view-count"></span>
     <table>
-      <thead><tr>
-        <th>Card ID</th><th>Card</th><th>Rarity</th><th>Variant</th><th>Type</th>
-        <th>Cond / Grade</th><th>Company</th><th>Signed</th>
-        <th>Low</th><th>High</th><th>Market</th>
-      </tr></thead>
+      <thead><tr id="head-row"></tr><tr class="filter-row" id="filter-row"></tr></thead>
       <tbody id="tbody"><tr><td colspan="11">Loading card prices&hellip;</td></tr></tbody>
     </table>
   </main>
@@ -484,8 +491,25 @@ PAGE = """<!doctype html>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const money = (v) => (v == null ? "\u2014" : "$" + Number(v).toFixed(2));
-const yn = (v) => (v == null ? "\u2014" : v ? '<span class="yes">Yes</span>' : "No");
+const DASH = "\u2014";
+const money = (v) => (v == null ? DASH : "$" + Number(v).toFixed(2));
+const yn = (v) => (v == null ? DASH : v ? '<span class="yes">Yes</span>' : "No");
+
+const COLS = [
+  { key: "card_id", label: "Card ID", type: "text" },
+  { key: "card_name", label: "Card", type: "text" },
+  { key: "rarity", label: "Rarity", type: "select" },
+  { key: "variant", label: "Variant", type: "select" },
+  { key: "type", label: "Type", type: "select" },
+  { key: "condition_or_grade", label: "Cond / Grade", type: "select" },
+  { key: "company", label: "Company", type: "select" },
+  { key: "is_signed", label: "Signed", type: "signed" },
+  { key: "low", label: "Low", type: "number" },
+  { key: "high", label: "High", type: "number" },
+  { key: "market", label: "Market", type: "number" },
+];
+let ALLROWS = [];
+let SORT = { key: null, dir: 1 };
 
 function selectRow(tr, r) {
   document.querySelectorAll("tbody tr.selected").forEach((row) => row.classList.remove("selected"));
@@ -511,44 +535,129 @@ function selectRow(tr, r) {
     .filter(Boolean).join(" \u00b7 ");
 }
 
+function cellHTML(r, c) {
+  if (c.type === "number") return '<td class="num">' + money(r[c.key]) + "</td>";
+  if (c.type === "signed") return "<td>" + yn(r[c.key]) + "</td>";
+  return "<td>" + esc(r[c.key] ?? DASH) + "</td>";
+}
+
+function filteredRows() {
+  let rows = ALLROWS.slice();
+  for (const c of COLS) {
+    if (c.type === "text") {
+      const q = ($("f-" + c.key).value || "").trim().toLowerCase();
+      if (q) rows = rows.filter((r) => String(r[c.key] ?? "").toLowerCase().includes(q));
+    } else if (c.type === "select") {
+      const v = $("f-" + c.key).value;
+      if (v !== "") rows = rows.filter((r) => String(r[c.key] ?? "") === v);
+    } else if (c.type === "signed") {
+      const v = $("f-" + c.key).value;
+      if (v === "yes") rows = rows.filter((r) => r.is_signed === true);
+      else if (v === "no") rows = rows.filter((r) => r.is_signed === false);
+      else if (v === "na") rows = rows.filter((r) => r.is_signed == null);
+    } else if (c.type === "number") {
+      const min = parseFloat($("f-" + c.key + "-min").value);
+      const max = parseFloat($("f-" + c.key + "-max").value);
+      if (!isNaN(min)) rows = rows.filter((r) => r[c.key] != null && r[c.key] >= min);
+      if (!isNaN(max)) rows = rows.filter((r) => r[c.key] != null && r[c.key] <= max);
+    }
+  }
+  if (SORT.key) {
+    const numeric = COLS.find((x) => x.key === SORT.key).type === "number";
+    rows.sort((a, b) => {
+      const va = a[SORT.key], vb = b[SORT.key];
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      const cmp = numeric ? va - vb
+        : String(va).localeCompare(String(vb), undefined, { numeric: true });
+      return cmp * SORT.dir;
+    });
+  }
+  return rows;
+}
+
+function buildHead() {
+  $("head-row").innerHTML = COLS.map((c) =>
+    '<th class="sortable" data-key="' + c.key + '">' + c.label +
+    '<span class="sort-ind"></span></th>').join("");
+  $("filter-row").innerHTML = COLS.map((c) => {
+    if (c.type === "text")
+      return '<th><input id="f-' + c.key + '" type="text" placeholder="contains\u2026"></th>';
+    if (c.type === "select") {
+      const vals = [...new Set(ALLROWS.map((r) => String(r[c.key] ?? "")))].sort(
+        (a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      return '<th><select id="f-' + c.key + '"><option value="">All</option>' +
+        vals.map((v) => "<option>" + esc(v) + "</option>").join("") + "</select></th>";
+    }
+    if (c.type === "signed")
+      return '<th><select id="f-' + c.key + '"><option value="">All</option>' +
+        '<option value="yes">Yes</option><option value="no">No</option>' +
+        '<option value="na">\u2014</option></select></th>';
+    return '<th><input class="num-min" id="f-' + c.key + '-min" type="number" placeholder="min">' +
+      '<input class="num-max" id="f-' + c.key + '-max" type="number" placeholder="max"></th>';
+  }).join("");
+  for (const c of COLS) {
+    const ids = c.type === "number"
+      ? ["f-" + c.key + "-min", "f-" + c.key + "-max"] : ["f-" + c.key];
+    for (const id of ids) $(id).addEventListener("input", applyView);
+  }
+  document.querySelectorAll("th.sortable").forEach((th) =>
+    th.addEventListener("click", () => {
+      const k = th.dataset.key;
+      if (SORT.key === k) SORT.dir = -SORT.dir; else SORT = { key: k, dir: 1 };
+      updateSortInd();
+      applyView();
+    }));
+}
+
+function updateSortInd() {
+  document.querySelectorAll("th.sortable").forEach((th) => {
+    th.querySelector(".sort-ind").textContent =
+      SORT.key === th.dataset.key ? (SORT.dir === 1 ? "\u25b2" : "\u25bc") : "";
+  });
+}
+
 function render(rows) {
   const tbody = $("tbody");
   tbody.innerHTML = "";
   for (const r of rows) {
     const tr = document.createElement("tr");
-    tr.innerHTML =
-      `<td>${esc(r.card_id)}</td>` +
-      `<td>${esc(r.card_name)}</td>` +
-      `<td>${esc(r.rarity ?? "\\u2014")}</td>` +
-      `<td>${esc(r.variant ?? "\u2014")}</td>` +
-      `<td>${esc(r.type ?? "\u2014")}</td>` +
-      `<td>${esc(r.condition_or_grade ?? "\u2014")}</td>` +
-      `<td>${esc(r.company ?? "\u2014")}</td>` +
-      `<td>${yn(r.is_signed)}</td>` +
-      `<td class="num">${money(r.low)}</td>` +
-      `<td class="num">${money(r.high)}</td>` +
-      `<td class="num">${money(r.market)}</td>`;
+    tr.innerHTML = COLS.map((c) => cellHTML(r, c)).join("");
     tr.addEventListener("click", () => selectRow(tr, r));
     tbody.appendChild(tr);
   }
+}
+
+function applyView() {
+  const rows = filteredRows();
+  render(rows);
+  let label = "Showing " + rows.length + " of " + ALLROWS.length + " price entries (sample)";
+  if (SORT.key) {
+    const c = COLS.find((x) => x.key === SORT.key);
+    label += " \u00b7 sorted by " + c.label + " " + (SORT.dir === 1 ? "\u2191" : "\u2193");
+  }
+  $("view-count").textContent = label;
 }
 
 async function load() {
   try {
     const resp = await fetch("/api/prices");
     const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
-    render(data.rows);
+    if (!resp.ok) throw new Error(data.error || "Request failed (" + resp.status + ")");
+    ALLROWS = data.rows;
+    buildHead();
+    applyView();
     if (data.warning) {
       const b = $("status");
       b.className = "banner warning";
-      b.textContent = `Loaded cached prices, but a refresh failed: ${data.warning}`;
+      b.textContent = "Loaded cached prices, but a refresh failed: " + data.warning;
     }
   } catch (err) {
     const b = $("status");
     b.className = "banner error";
     b.textContent = err.message;
-    $("tbody").innerHTML = `<tr><td colspan="11">${esc(err.message)}</td></tr>`;
+    $("tbody").innerHTML = '<tr><td colspan="11">' + esc(err.message) + "</td></tr>";
   }
 }
 load();
@@ -663,7 +772,10 @@ MENU = """<!doctype html>
   .tile .icon {
     font-size:2.5rem;
     margin-bottom:.7rem;
+    line-height:0;
   }
+  .pokeball { vertical-align:-0.1em; margin-right:.3rem; }
+  .tile .icon .pokeball { width:2.5rem; height:2.5rem; margin:0; }
   .tile h2 {
     margin:.7rem 0 .45rem;
     font-size:1.2rem;
@@ -720,19 +832,19 @@ MENU = """<!doctype html>
 <body>
 <div class="overlay"></div>
 <header>
-  <h1>&#9889; Pokemon Card App</h1>
+  <h1><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg> Pokemon Card App</h1>
   <p>Browse and analyze Pokémon card market prices</p>
 </header>
 <main>
 <div class="menu">
   <a class="tile" href="/library">
-    <div class="icon">&#128218;</div>
+    <div class="icon"><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg></div>
     <h2>Card Library</h2>
     <p>USD price table for every card &mdash; select a row to preview its image.</p>
     <span class="badge">Live</span>
   </a>
   <a class="tile" href="/analytics">
-    <div class="icon">&#128202;</div>
+    <div class="icon"><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg></div>
     <h2>Card Analytics</h2>
     <p>Graded-card analytics: prices by grade, estimator, grade counts, company heat map.</p>
     <span class="badge">Live</span>
@@ -788,11 +900,13 @@ CAROUSEL = """<!doctype html>
   .modal td { padding:.3rem .3rem; border-bottom:1px solid #32374a; white-space:nowrap; }
   .modal td.num { text-align:right; font-variant-numeric:tabular-nums; }
   .modal .yes { color:#7ddc92; }
+.pokeball { width:1em; height:1em; vertical-align:-0.1em; margin-right:.3rem; }
+
 </style>
 </head>
 <body>
 <header>
-  <h1>&#9889; Card Carousel</h1>
+  <h1><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg> Card Carousel</h1>
   <p>Scroll through the collection &mdash; hover a card to preview its prices</p>
   <a class="back" href="/">&#8592; Menu</a>
 </header>
@@ -945,17 +1059,31 @@ ANALYTICS = """<!doctype html>
              overflow:hidden; text-overflow:ellipsis; padding:.15rem .1rem; }
   .heat-gr { font-size:.72rem; color:var(--muted); display:flex; align-items:center;
              justify-content:flex-end; padding-right:.45rem; font-variant-numeric:tabular-nums; }
-  .heat-cell { height:24px; border-radius:4px; border:1px solid rgba(255,255,255,.85); }
+  .heat-cell { height:24px; border-radius:4px; border:1px solid rgba(255,255,255,.85); cursor:pointer; }
+.pokeball { width:1em; height:1em; vertical-align:-0.1em; margin-right:.3rem; }
+  .filter-bar { position:relative; z-index:1; margin:1rem 1.5rem 0; padding:.6rem .9rem;
+    border:1px solid var(--border); border-radius:10px; background:var(--panel);
+    font-size:.8rem; color:var(--muted); display:none; align-items:center; gap:.6rem; }
+  .filter-bar.visible { display:flex; }
+  .filter-bar .chip { background:#fdf6dd; border:1px solid var(--accent); color:#8a6d03;
+    border-radius:999px; padding:.15rem .7rem; font-weight:600; }
+  .filter-bar button { margin-left:auto; background:#fff; border:1px solid var(--border);
+    border-radius:8px; padding:.25rem .7rem; font-size:.75rem; cursor:pointer; color:var(--text); }
+  .filter-bar button:hover { border-color:var(--accent); }
+  .heat-co.clickable, .heat-gr.clickable { cursor:pointer; }
+  .heat-co.clickable:hover, .heat-gr.clickable:hover { color:var(--text) !important; }
+  .heat-co.active, .heat-gr.active { text-decoration:underline; }
 </style>
 </head>
 <body>
 <div class="overlay"></div>
 <header>
-  <h1>&#9889; Card Analytics</h1>
+  <h1><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg> Card Analytics</h1>
   <p>Graded cards &mdash; numeric grades only (auth / Authentic / altered excluded)</p>
   <a class="back" href="/">&#8592; Menu</a>
 </header>
 <div id="status" class="banner"></div>
+<div class="filter-bar" id="filter-bar"><span id="filter-label"></span><button id="filter-clear">Clear filters</button></div>
 <main class="grid">
   <section class="panel">
     <h2>Grades vs. Market Prices</h2>
@@ -989,27 +1117,87 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money = (v) => (v == null ? "\u2014" : "$" + Number(v).toFixed(2));
+
+const PALETTE = ["#e3350d", "#2a63d4", "#f7a325", "#1e9e6a", "#8a4fd1",
+                 "#d94fa0", "#0fb3c4", "#b18603"];
+const OTHER_COLOR = "#8a919e";
 let DATA = null;
 let scatterChart = null;
 let barChart = null;
+let FILTER = { grade: null, company: null };
+
+function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+}
+function companyList() {
+  const totals = new Map();
+  for (const r of DATA.heat) {
+    const co = r.company ?? "N/A";
+    totals.set(co, (totals.get(co) || 0) + r.n);
+  }
+  const top = [...totals.entries()].sort((a, b) => b[1] - a[1])
+    .slice(0, 8).map((e) => e[0]);
+  return top.concat(["Other"]);
+}
+function colorOf(co) {
+  if (co === "Other") return OTHER_COLOR;
+  const i = companyList().indexOf(co);
+  return i >= 0 ? PALETTE[i % PALETTE.length] : OTHER_COLOR;
+}
+function toggleGrade(g) {
+  FILTER.grade = (FILTER.grade === g) ? null : g;
+  renderAll();
+}
+function toggleCompany(c) {
+  FILTER.company = (FILTER.company === c) ? null : c;
+  renderAll();
+}
+function toggleCell(c, g) {
+  if (FILTER.company === c && FILTER.grade === g) FILTER = { grade: null, company: null };
+  else FILTER = { company: c, grade: g };
+  renderAll();
+}
+function renderFilterBar() {
+  const bar = $("filter-bar");
+  const parts = [];
+  if (FILTER.grade != null) parts.push("Grade = " + FILTER.grade);
+  if (FILTER.company != null) parts.push("Company = " + FILTER.company);
+  if (!parts.length) { bar.classList.remove("visible"); return; }
+  $("filter-label").innerHTML = "Filters: " +
+    parts.map((p) => '<span class="chip">' + esc(p) + "</span>").join(" ") +
+    " \u2014 click charts to change";
+  bar.classList.add("visible");
+}
 
 function renderScatter() {
-  const pts = DATA.scatter;
-  const maxN = Math.max(...pts.map((p) => p.n));
-  const points = pts.map((p) => ({
-    x: p.grade, y: p.price, r: 2 + 8 * Math.sqrt(p.n / maxN), raw: p
-  }));
+  const rows = DATA.scatter.filter((r) =>
+    (FILTER.grade == null || Number(r.grade) === FILTER.grade) &&
+    (FILTER.company == null || (r.company ?? "N/A") === FILTER.company));
+  const maxN = Math.max(1, ...DATA.scatter.map((p) => p.n));
   const fmt = (v) => v >= 1000
     ? "$" + (Math.round(v / 100) / 10) + "k" : "$" + Number(v).toFixed(2);
   if (scatterChart) scatterChart.destroy();
+  const comps = companyList();
+  const datasets = comps.map((co) => {
+    const pts = rows
+      .filter((r) => co === "Other"
+        ? !comps.slice(0, -1).includes(r.company ?? "N/A")
+        : (r.company ?? "N/A") === co)
+      .map((p) => ({ x: p.grade, y: p.price, r: 2 + 8 * Math.sqrt(p.n / maxN), raw: p }));
+    return { label: co, data: pts,
+             backgroundColor: hexA(colorOf(co), 0.5),
+             borderColor: colorOf(co), borderWidth: 1 };
+  }).filter((d) => d.data.length);
   scatterChart = new Chart($("scatter"), {
     type: "bubble",
-    data: { datasets: [{ label: "Graded cards", data: points,
-                         backgroundColor: "rgba(227,53,13,.45)",
-                         borderColor: "rgba(227,53,13,.85)", borderWidth: 1 }] },
+    data: { datasets: datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      onClick: (evt, els) => {
+        if (els.length) toggleGrade(Number(els[0].raw.raw.grade));
+      },
       scales: {
         x: { min: 0.5, max: 10.5,
              title: { display: true, text: "Grade", color: "#6e7491" },
@@ -1021,38 +1209,65 @@ function renderScatter() {
              grid: { color: "#e5e8f0" } }
       },
       plugins: {
-        legend: { display: false },
+        legend: { display: true, position: "top",
+                  labels: { boxWidth: 12, font: { size: 10 }, color: "#6e7491" } },
         tooltip: {
           callbacks: {
-            title: (items) => `Grade ${items[0].raw.raw.grade}`,
-            label: (item) => {
-              const p = item.raw.raw;
-              return [`Price bucket around ${money(p.price)}`,
-                      `${p.n} card${p.n === 1 ? "" : "s"} at this grade`];
-            }
+            title: (items) => items[0].dataset.label + " \u00b7 grade " + items[0].raw.raw.grade,
+            label: (item) => [
+              "Price bucket around " + money(item.raw.raw.price),
+              item.raw.raw.n + " card" + (item.raw.raw.n === 1 ? "" : "s") + " at this grade"
+            ]
           }
         }
       }
     }
   });
+  const sum = rows.reduce((s, r) => s + r.n, 0);
   $("s-scatter").textContent =
-    `${DATA.total} graded price entries \u00b7 ${pts.length} grade/price buckets \u00b7 bubble size = cards`;
+    sum + " graded price entries in view \u00b7 " + rows.length +
+    " company/grade/price buckets \u00b7 bubble size = cards \u00b7 click a bubble to filter by grade";
 }
 
 function renderBar() {
-  const grades = DATA.grades.slice().sort((a, b) => a.grade - b.grade);
+  let grades;
+  if (FILTER.company == null) {
+    grades = DATA.grades.slice();
+  } else {
+    const top = companyList().slice(0, -1);
+    const m = new Map();
+    for (const r of DATA.heat) {
+      if (FILTER.grade != null && Number(r.grade) !== FILTER.grade) continue;
+      const co = r.company ?? "N/A";
+      const key = top.includes(co) ? co : "Other";
+      if (key !== FILTER.company) continue;
+      const g = Number(r.grade);
+      m.set(g, (m.get(g) || 0) + r.n);
+    }
+    grades = [...m.entries()].map(([g, n]) => ({ grade: g, n }));
+  }
+  grades.sort((a, b) => a.grade - b.grade);
   if (barChart) barChart.destroy();
   barChart = new Chart($("bar"), {
     type: "bar",
     data: {
       labels: grades.map((g) => String(g.grade)),
-      datasets: [{ label: "Graded cards", data: grades.map((g) => g.n),
-                   backgroundColor: "rgba(227,53,13,.72)",
-                   borderColor: "#e3350d", borderWidth: 1 }]
+      datasets: [{
+        label: "Graded cards",
+        data: grades.map((g) => g.n),
+        backgroundColor: grades.map((g) =>
+          FILTER.grade != null && Number(g.grade) === FILTER.grade
+            ? "rgba(247,201,72,.9)" : "rgba(227,53,13,.72)"),
+        borderColor: "#e3350d",
+        borderWidth: 1
+      }]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      onClick: (evt, els) => {
+        if (els.length) toggleGrade(Number(grades[els[0].index].grade));
+      },
       scales: {
         x: { title: { display: true, text: "Grade", color: "#6e7491" },
              ticks: { color: "#6e7491", autoSkip: false, maxRotation: 0, minRotation: 0 },
@@ -1065,57 +1280,70 @@ function renderBar() {
       plugins: {
         legend: { display: false },
         tooltip: { callbacks: { label: (item) =>
-          `${Number(item.raw).toLocaleString()} cards graded ${item.label}` } }
+          Number(item.raw).toLocaleString() + " cards graded " + item.label } }
       }
     }
   });
+  const total = grades.reduce((s, g) => s + g.n, 0);
   $("s-bar").textContent =
-    `${grades.length} numeric grades (1\u201310, half-point steps) \u00b7 ${DATA.total} graded price entries`;
+    grades.length + " numeric grades in view \u00b7 " + total +
+    " graded price entries \u00b7 click a bar to filter by grade";
 }
 
 function renderHeat() {
-  const grades = DATA.grades.map((g) => g.grade).sort((a, b) => b - a);
+  const grades = [...new Set(DATA.grades.map((g) => Number(g.grade)))].sort((a, b) => b - a);
+  const companies = companyList();
+  const top = companies.slice(0, -1);
   const byCompany = new Map();
   for (const c of DATA.heat) {
-    if (!byCompany.has(c.company)) byCompany.set(c.company, new Map());
-    const m = byCompany.get(c.company);
-    m.set(c.grade, (m.get(c.grade) || 0) + c.n);
+    const co = c.company ?? "N/A";
+    if (!byCompany.has(co)) byCompany.set(co, new Map());
+    const m = byCompany.get(co);
+    m.set(Number(c.grade), (m.get(Number(c.grade)) || 0) + c.n);
   }
-  const totals = [...byCompany.entries()]
-    .map(([co, m]) => [co, [...m.values()].reduce((a, b) => a + b, 0)])
-    .sort((a, b) => b[1] - a[1]);
-  const top = totals.slice(0, 8).map((t) => t[0]);
-  const companies = [...top, "Other"];
   const get = (co, gr) => co === "Other"
     ? [...byCompany.entries()].reduce(
         (s, [c, m]) => s + (top.includes(c) ? 0 : (m.get(gr) || 0)), 0)
     : ((byCompany.get(co) || new Map()).get(gr) || 0);
   const colMax = new Map(companies.map(
     (co) => [co, Math.max(1, ...grades.map((gr) => get(co, gr)))]));
-  let html = `<div class="heat-grid" style="grid-template-columns:2.8em repeat(${companies.length}, 1fr)">`;
-  html += `<div></div>`;
-  html += companies.map((co) => `<div class="heat-co" title="${esc(co)}">${esc(co)}</div>`).join("");
+  let html = '<div class="heat-grid" style="grid-template-columns:2.8em repeat(' +
+    companies.length + ', 1fr)">';
+  html += "<div></div>";
+  html += companies.map((co) =>
+    '<div class="heat-co clickable' + (FILTER.company === co ? " active" : "") +
+    '" data-co="' + esc(co) + '" title="Filter by ' + esc(co) +
+    '" style="color:' + colorOf(co) + ';font-weight:700">' + esc(co) + "</div>").join("");
   for (const gr of grades) {
-    html += `<div class="heat-gr">${gr}</div>`;
+    html += '<div class="heat-gr clickable' + (FILTER.grade === gr ? " active" : "") +
+      '" data-gr="' + gr + '">' + gr + "</div>";
     for (const co of companies) {
       const n = get(co, gr);
       const frac = Math.log(1 + n) / Math.log(1 + colMax.get(co));
       const alpha = n ? (0.08 + 0.92 * frac).toFixed(2) : "0";
-      html += `<div class="heat-cell" title="${esc(co)} \u00b7 grade ${gr} \u00b7 ${n} card${n === 1 ? "" : "s"}"` +
-        ` style="background:rgba(227,53,13,${alpha})"></div>`;
+      html += '<div class="heat-cell" data-co="' + esc(co) + '" data-gr="' + gr +
+        '" title="' + esc(co) + " \u00b7 grade " + gr + " \u00b7 " + n +
+        " card" + (n === 1 ? "" : "s") + '"' +
+        ' style="background:' + hexA(colorOf(co), Number(alpha)) + '"></div>';
     }
   }
-  html += `</div>`;
+  html += "</div>";
   $("heat").innerHTML = html;
+  document.querySelectorAll(".heat-co").forEach((el) =>
+    el.addEventListener("click", () => toggleCompany(el.dataset.co)));
+  document.querySelectorAll(".heat-gr").forEach((el) =>
+    el.addEventListener("click", () => toggleGrade(Number(el.dataset.gr))));
+  document.querySelectorAll(".heat-cell").forEach((el) =>
+    el.addEventListener("click", () => toggleCell(el.dataset.co, Number(el.dataset.gr))));
   $("s-heat").textContent =
-    `Cards per grading company and grade \u2014 darker red = more cards (log scale per company)`;
+    "Cards per grading company and grade \u2014 column colour = company, darkness = more cards (log scale per company) \u00b7 click a column, row or cell to filter";
 }
 
 function populateEstimator() {
   const fill = (id, values) => {
     const sel = $(id);
-    sel.innerHTML = `<option value="">Any</option>` +
-      values.map((v) => `<option>${esc(v)}</option>`).join("");
+    sel.innerHTML = '<option value="">Any</option>' +
+      values.map((v) => "<option>" + esc(v) + "</option>").join("");
   };
   fill("e-rarity", [...DATA.rarities, "N/A"]);
   fill("e-cond", DATA.conds.slice().sort((a, b) =>
@@ -1136,34 +1364,44 @@ async function estimate() {
   try {
     const resp = await fetch("/api/forecast?" + params.toString());
     const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
-    const money = (v) => v == null ? "\u2014" : "$" + Number(v).toFixed(2);
+    if (!resp.ok) throw new Error(data.error || "Request failed (" + resp.status + ")");
+    const fm = (v) => v == null ? "\u2014" : "$" + Number(v).toFixed(2);
     out.innerHTML =
-      `Estimated market: <span class="nums">${money(data.market)}</span> \u00b7 ` +
-      `Low: <span class="nums">${money(data.low)}</span> \u00b7 ` +
-      `High: <span class="nums">${money(data.high)}</span> \u00b7 ` +
-      `based on ${data.matched} price entries across ${data.cards} card(s)` +
-      (data.tier && data.tier !== "card + filters" ? ` (relaxed match: ${esc(data.tier)})` : "");
+      'Estimated market: <span class="nums">' + fm(data.market) + "</span> \u00b7 " +
+      'Low: <span class="nums">' + fm(data.low) + "</span> \u00b7 " +
+      'High: <span class="nums">' + fm(data.high) + "</span> \u00b7 " +
+      "based on " + data.matched + " price entries across " + data.cards + " card(s)" +
+      (data.tier && data.tier !== "card + filters"
+        ? " (relaxed match: " + esc(data.tier) + ")" : "");
   } catch (err) {
     out.textContent = err.message;
   }
 }
 $("e-go").addEventListener("click", estimate);
+$("filter-clear").addEventListener("click", () => {
+  FILTER = { grade: null, company: null };
+  renderAll();
+});
+
+function renderAll() {
+  renderFilterBar();
+  renderScatter();
+  renderBar();
+  renderHeat();
+}
 
 async function load() {
   try {
     const resp = await fetch("/api/graded");
     const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+    if (!resp.ok) throw new Error(data.error || "Request failed (" + resp.status + ")");
     DATA = data;
-    renderScatter();
-    renderBar();
-    renderHeat();
+    renderAll();
     populateEstimator();
     if (data.warning) {
       const b = $("status");
       b.className = "banner warning";
-      b.textContent = `Loaded cached data, but a refresh failed: ${data.warning}`;
+      b.textContent = "Loaded cached data, but a refresh failed: " + data.warning;
     }
   } catch (err) {
     const b = $("status");
