@@ -1347,8 +1347,8 @@ function renderBar() {
         data: grades.map((g) => g.n),
         backgroundColor: grades.map((g) =>
           FILTER.grade != null && Number(g.grade) === FILTER.grade
-            ? "rgba(247,201,72,.9)" : "rgba(227,53,13,.72)"),
-        borderColor: "#e3350d",
+            ? "rgba(247,201,72,.9)" : "rgba(190,194,203,.85)"),
+        borderColor: "#9aa0ac",
         borderWidth: 1
       }]
     },
