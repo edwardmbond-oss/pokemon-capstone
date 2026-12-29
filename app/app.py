@@ -32,6 +32,47 @@ ORDER BY card_name, card_id, variant
 # reports the true total alongside it.
 TOTAL_QUERY = "SELECT COUNT(*) AS total FROM " + TABLE
 
+# Paginated browse over the FULL table (card library): stable ordering +
+# LIMIT/OFFSET keeps every page far below the INLINE 26 MB limit. page and
+# per_page are cast to int before formatting, so no injection risk.
+PAGE_SIZE_DEFAULT = 200
+PAGE_SIZE_MAX = 500
+
+
+def paged_query(per_page, offset):
+    return (
+        "SELECT card_id, card_name, rarity, variant, type, condition_or_grade,"
+        "       company, is_signed, low, high, market, front_image_url"
+        "FROM " + TABLE +
+        " ORDER BY card_name, card_id, variant"
+        " LIMIT " + str(int(per_page)) + " OFFSET " + str(int(offset))
+    )
+
+
+_total_cache = {"value": None, "fetched_at": 0.0}
+
+
+def _run_rows(sql):
+    """Run one statement and return (rows-as-dicts, error)."""
+    try:
+        w = WorkspaceClient()
+        execute = w.statement_execution.execute_statement
+        sql_kwarg = "sql" if "sql" in inspect.signature(execute).parameters else "statement"
+        return _run_statement(execute, sql_kwarg, sql), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _fetch_total():
+    now = time.time()
+    if _total_cache["value"] is not None and now - _total_cache["fetched_at"] < CACHE_TTL_SECONDS:
+        return _total_cache["value"]
+    rows, error = _run_rows(TOTAL_QUERY)
+    if rows is not None:
+        _total_cache.update(value=int(rows[0]["total"]), fetched_at=now)
+        return _total_cache["value"]
+    return None
+
 # One row per card over the FULL table (aggregated in SQL, so the result
 # stays far below the INLINE byte limit): average market price plus the
 # card's distinct conditions/grades, companies, and variants as arrays.
@@ -117,6 +158,23 @@ def fetch_card_prices(force: bool = False):
 
 @app.get("/api/prices")
 def api_prices():
+    # Paged browse mode: ?page=N&per_page=M walks the FULL table (library).
+    page_param = request.args.get("page")
+    if page_param:
+        try:
+            page = max(1, int(page_param))
+            per_page = min(PAGE_SIZE_MAX,
+                           max(1, int(request.args.get("per_page") or PAGE_SIZE_DEFAULT)))
+        except ValueError:
+            return jsonify({"error": "page and per_page must be integers"}), 400
+        rows, error = _run_rows(paged_query(per_page, (page - 1) * per_page))
+        if rows is None:
+            return jsonify({"error": error}), 502
+        total = _fetch_total()
+        pages = max(1, -(-total // per_page)) if total else 1
+        return jsonify({"rows": rows, "page": page, "per_page": per_page,
+                         "total": total, "pages": pages, "warning": error})
+    # Sample mode (carousel + default): deterministic 1-in-85 card sample.
     rows, error = fetch_card_prices()
     if rows is None:
         return jsonify({"error": error}), 502
@@ -459,6 +517,13 @@ PAGE = """<!doctype html>
     background:#fff; color:var(--text); }
   .filter-row input.num-min, .filter-row input.num-max { width:52px; }
   .view-count { color:var(--muted); font-size:.75rem; padding:.4rem .7rem; display:block; }
+  .pager { display:flex; align-items:center; gap:.75rem; padding:.55rem .7rem;
+           border-bottom:1px solid var(--border); font-size:.8rem; color:var(--muted); }
+  .pager button { background:#fff; border:1px solid var(--border); border-radius:8px;
+           padding:.3rem .8rem; font-size:.78rem; cursor:pointer; color:var(--text); }
+  .pager button:hover:not(:disabled) { border-color:var(--accent); }
+  .pager button:disabled { opacity:.45; cursor:default; }
+  .pager #pg-label { font-variant-numeric: tabular-nums; }
   .yes { color:#1e7d3c; }
 </style>
 </head>
@@ -466,7 +531,7 @@ PAGE = """<!doctype html>
 <div class="overlay"></div>
 <header>
   <h1><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg> Card Library</h1>
-  <p>USD market prices from pokemon.gold.card_prices &mdash; representative sample; click a row to preview the card</p>
+  <p>USD market prices from pokemon.gold.card_prices &mdash; browse the full table page by page; click a row to preview the card</p>
   <a class="back" href="/">&#8592; Menu</a>
 </header>
 <div id="status" class="banner"></div>
@@ -480,6 +545,11 @@ PAGE = """<!doctype html>
     </div>
   </aside>
   <main class="table-wrap">
+    <div class="pager" id="pager">
+      <button id="pg-prev" type="button">← Prev</button>
+      <span id="pg-label">Loading…</span>
+      <button id="pg-next" type="button">Next →</button>
+    </div>
     <span class="view-count" id="view-count"></span>
     <table>
       <thead><tr id="head-row"></tr><tr class="filter-row" id="filter-row"></tr></thead>
@@ -632,22 +702,38 @@ function render(rows) {
 function applyView() {
   const rows = filteredRows();
   render(rows);
-  let label = "Showing " + rows.length + " of " + ALLROWS.length + " price entries (sample)";
+  let label = rows.length + " entries on this page";
   if (SORT.key) {
     const c = COLS.find((x) => x.key === SORT.key);
     label += " \u00b7 sorted by " + c.label + " " + (SORT.dir === 1 ? "\u2191" : "\u2193");
   }
+  label += " \u00b7 filters and sort apply to the current page";
   $("view-count").textContent = label;
 }
 
-async function load() {
+let PAGE_NUM = 1;
+let PAGES = 1;
+let HEAD_BUILT = false;
+
+function updatePager(data) {
+  PAGE_NUM = data.page;
+  PAGES = data.pages || 1;
+  const tot = data.total != null ? Number(data.total).toLocaleString() + " price entries total \u00b7 " : "";
+  $("pg-label").textContent = "Page " + PAGE_NUM + " of " + PAGES + " \u00b7 " + tot +
+    "use Prev / Next to browse all cards";
+  $("pg-prev").disabled = PAGE_NUM <= 1;
+  $("pg-next").disabled = PAGE_NUM >= PAGES;
+}
+
+async function load(page) {
   try {
-    const resp = await fetch("/api/prices");
+    const resp = await fetch("/api/prices?page=" + page + "&per_page=200");
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || "Request failed (" + resp.status + ")");
     ALLROWS = data.rows;
-    buildHead();
+    if (!HEAD_BUILT) { buildHead(); HEAD_BUILT = true; }
     applyView();
+    updatePager(data);
     if (data.warning) {
       const b = $("status");
       b.className = "banner warning";
@@ -657,10 +743,14 @@ async function load() {
     const b = $("status");
     b.className = "banner error";
     b.textContent = err.message;
-    $("tbody").innerHTML = '<tr><td colspan="11">' + esc(err.message) + "</td></tr>";
+    $("pg-label").textContent = err.message;
   }
 }
-load();
+
+$("pg-prev").addEventListener("click", () => { if (PAGE_NUM > 1) load(PAGE_NUM - 1); });
+$("pg-next").addEventListener("click", () => { if (PAGE_NUM < PAGES) load(PAGE_NUM + 1); });
+
+load(1);
 </script>
 </body>
 </html>"""
@@ -832,7 +922,7 @@ MENU = """<!doctype html>
 <body>
 <div class="overlay"></div>
 <header>
-  <h1><svg class="pokeball" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#fff" stroke="#23252b" stroke-width="5"/><path d="M4 32a28 28 0 0 1 56 0z" fill="#e3350d"/><path d="M4 32h56" stroke="#23252b" stroke-width="6"/><circle cx="32" cy="32" r="11" fill="#23252b"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg> Pokemon Card App</h1>
+  <h1>Pokemon Card App</h1>
   <p>Browse and analyze Pokémon card market prices</p>
 </header>
 <main>
