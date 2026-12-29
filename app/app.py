@@ -403,51 +403,57 @@ PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Card Library &mdash; Pokemon Card App</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Ccircle%20cx='32'%20cy='32'%20r='28'%20fill='%23fff'%20stroke='%2323252b'%20stroke-width='5'/%3E%3Cpath%20d='M4%2032a28%2028%200%200%201%2056%200z'%20fill='%23e3350d'/%3E%3Cpath%20d='M4%2032h56'%20stroke='%2323252b'%20stroke-width='6'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='11'%20fill='%2323252b'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='6'%20fill='%23fff'/%3E%3C/svg%3E">
 <style>
-  :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
-          --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
+  :root { color-scheme: light; --bg:#f5f6fa; --panel:rgba(255,255,255,0.94);
+          --border:#d9dbe4; --text:#23263a; --muted:#6e7491; --accent:#f7c948; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text);
+  body { margin:0;
+         background:url('https://platform.theverge.com/wp-content/uploads/sites/2/chorus/uploads/chorus_asset/file/6839749/pokemon.0.png?quality=90&strip=all&crop=6.1364643331856%2C0%2C87.727071333629%2C100&w=2400') center center / cover no-repeat fixed;
+         color:var(--text);
          font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { position:relative; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  .overlay { position:fixed; inset:0; background:rgba(255,255,255,0.94); z-index:0; pointer-events:none; }
+  header { position:relative; z-index:1; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
   header .back { position:absolute; right:1.5rem; top:1.2rem; color:var(--muted);
                  text-decoration:none; font-size:.85rem; border:1px solid var(--border);
-                 padding:.35rem .7rem; border-radius:8px; }
+                 padding:.35rem .7rem; border-radius:8px; background:#ffffffcc; }
   header .back:hover { color:var(--text); border-color:var(--accent); }
   @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
-  header h1 { margin:0; font-size:1.4rem; font-family:"Pokemon Solid", system-ui, sans-serif; }
+  header h1 { margin:0; font-size:1.4rem; font-family:"Pokemon Solid", system-ui, sans-serif;
+              color:#2c358d; text-shadow:0 1px 0 #fff, 0 2px 8px rgba(47,59,119,.07); }
   header p { margin:.25rem 0 0; color:var(--muted); font-size:.85rem; }
-  .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
-  .banner.error { display:block; background:#3a1e24; border:1px solid #7a3038; color:#ffb3ba; }
-  .banner.warning { display:block; background:#3a331e; border:1px solid #7a6a30; color:#ffe9a8; }
+  .banner { display:none; position:relative; z-index:1; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
+  .banner.error { display:block; background:#fdecee; border:1px solid #e05c6e; color:#8a2233; }
+  .banner.warning { display:block; background:#fdf4d8; border:1px solid #d9b53f; color:#6f5410; }
   .layout { display:grid; grid-template-columns: 280px 1fr; gap:1.5rem; padding:1.5rem;
-            align-items:start; }
+            align-items:start; position:relative; z-index:1; }
   @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
   .card-panel { position: sticky; top:1.5rem; background:var(--panel);
                 border:1px solid var(--border); border-radius:16px; padding:1.25rem;
-                text-align:center; }
+                text-align:center; box-shadow:0 6px 24px rgba(180,192,252,0.09); }
   .card-panel img { display:none; width:100%; max-width:230px; border-radius:10px;
-                   margin:0 auto; }
+                    margin:0 auto; }
   .card-panel img.visible { display:block; }
   .card-panel .placeholder { color:var(--muted); font-size:.85rem; padding:2.5rem 0; }
   .card-panel .caption { display:none; margin-top:.75rem; }
   .card-panel .caption .name { font-weight:600; font-size:1.05rem; }
   .card-panel .caption .meta { color:var(--muted); font-size:.8rem; margin-top:.25rem; }
   .table-wrap { background:var(--panel); border:1px solid var(--border); border-radius:16px;
-               overflow:auto; max-height: calc(100vh - 6rem); }
+                overflow:auto; max-height: calc(100vh - 6rem); box-shadow:0 6px 24px rgba(180,192,252,0.09); }
   table { border-collapse:collapse; width:100%; font-size:.85rem; }
-  thead th { position:sticky; top:0; background:#262a33; text-align:left; padding:.6rem .7rem;
+  thead th { position:sticky; top:0; background:#eef0f6; text-align:left; padding:.6rem .7rem;
              font-size:.72rem; text-transform:uppercase; letter-spacing:.04em;
              color:var(--muted); border-bottom:1px solid var(--border); white-space:nowrap; }
-  tbody td { padding:.55rem .7rem; border-bottom:1px solid #262a33; white-space:nowrap; }
+  tbody td { padding:.55rem .7rem; border-bottom:1px solid #e8eaf2; white-space:nowrap; }
   tbody tr { cursor:pointer; }
-  tbody tr:hover { background:#262a33; }
-  tbody tr.selected { background:#2e2a1a; outline:1px solid var(--accent); }
+  tbody tr:hover { background:#f2f4fa; }
+  tbody tr.selected { background:#fdf6dd; outline:1px solid var(--accent); }
   td.num { text-align:right; font-variant-numeric: tabular-nums; }
-  .yes { color:#7ddc92; }
+  .yes { color:#1e7d3c; }
 </style>
 </head>
 <body>
+<div class="overlay"></div>
 <header>
   <h1>&#9889; Card Library</h1>
   <p>USD market prices from pokemon.gold.card_prices &mdash; representative sample; click a row to preview the card</p>
@@ -557,6 +563,7 @@ MENU = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pokemon Card App</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Ccircle%20cx='32'%20cy='32'%20r='28'%20fill='%23fff'%20stroke='%2323252b'%20stroke-width='5'/%3E%3Cpath%20d='M4%2032a28%2028%200%200%201%2056%200z'%20fill='%23e3350d'/%3E%3Cpath%20d='M4%2032h56'%20stroke='%2323252b'%20stroke-width='6'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='11'%20fill='%2323252b'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='6'%20fill='%23fff'/%3E%3C/svg%3E">
 <style>
   :root {
     color-scheme: light;
@@ -724,12 +731,6 @@ MENU = """<!doctype html>
     <p>USD price table for every card &mdash; select a row to preview its image.</p>
     <span class="badge">Live</span>
   </a>
-  <a class="tile" href="/carousel">
-    <div class="icon">&#127909;</div>
-    <h2>Card Carousel</h2>
-    <p>Scroll through every card image &mdash; hover one to see its prices.</p>
-    <span class="badge">Live</span>
-  </a>
   <a class="tile" href="/analytics">
     <div class="icon">&#128202;</div>
     <h2>Card Analytics</h2>
@@ -746,6 +747,7 @@ CAROUSEL = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Card Carousel &mdash; Pokemon Card App</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Ccircle%20cx='32'%20cy='32'%20r='28'%20fill='%23fff'%20stroke='%2323252b'%20stroke-width='5'/%3E%3Cpath%20d='M4%2032a28%2028%200%200%201%2056%200z'%20fill='%23e3350d'/%3E%3Cpath%20d='M4%2032h56'%20stroke='%2323252b'%20stroke-width='6'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='11'%20fill='%2323252b'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='6'%20fill='%23fff'/%3E%3C/svg%3E">
 <style>
   @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
   :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
@@ -893,28 +895,34 @@ ANALYTICS = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Card Analytics &mdash; Pokemon Card App</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Ccircle%20cx='32'%20cy='32'%20r='28'%20fill='%23fff'%20stroke='%2323252b'%20stroke-width='5'/%3E%3Cpath%20d='M4%2032a28%2028%200%200%201%2056%200z'%20fill='%23e3350d'/%3E%3Cpath%20d='M4%2032h56'%20stroke='%2323252b'%20stroke-width='6'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='11'%20fill='%2323252b'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='6'%20fill='%23fff'/%3E%3C/svg%3E">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
 <style>
   @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
-  :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
-          --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
+  :root { color-scheme: light; --bg:#f5f6fa; --panel:rgba(255,255,255,0.94);
+          --border:#d9dbe4; --text:#23263a; --muted:#6e7491; --accent:#f7c948; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text);
+  body { margin:0;
+         background:url('https://platform.theverge.com/wp-content/uploads/sites/2/chorus/uploads/chorus_asset/file/6839749/pokemon.0.png?quality=90&strip=all&crop=6.1364643331856%2C0%2C87.727071333629%2C100&w=2400') center center / cover no-repeat fixed;
+         color:var(--text);
          font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { position:relative; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
-  header h1 { margin:0; font-size:1.4rem; font-family:"Pokemon Solid", system-ui, sans-serif; }
+  .overlay { position:fixed; inset:0; background:rgba(255,255,255,0.94); z-index:0; pointer-events:none; }
+  header { position:relative; z-index:1; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); }
+  header h1 { margin:0; font-size:1.4rem; font-family:"Pokemon Solid", system-ui, sans-serif;
+              color:#2c358d; text-shadow:0 1px 0 #fff, 0 2px 8px rgba(47,59,119,.07); }
   header p { margin:.25rem 0 0; color:var(--muted); font-size:.85rem; }
   header .back { position:absolute; right:1.5rem; top:1.2rem; color:var(--muted);
                  text-decoration:none; font-size:.85rem; border:1px solid var(--border);
-                 padding:.35rem .7rem; border-radius:8px; }
+                 padding:.35rem .7rem; border-radius:8px; background:#ffffffcc; }
   header .back:hover { color:var(--text); border-color:var(--accent); }
-  .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
-  .banner.error { display:block; background:#3a1e24; border:1px solid #7a3038; color:#ffb3ba; }
-  .banner.warning { display:block; background:#33291a; border:1px solid #7a6430; color:#ffe1a8; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:1.5rem; padding:1.5rem; }
+  .banner { display:none; position:relative; z-index:1; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
+  .banner.error { display:block; background:#fdecee; border:1px solid #e05c6e; color:#8a2233; }
+  .banner.warning { display:block; background:#fdf4d8; border:1px solid #d9b53f; color:#6f5410; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:1.5rem; padding:1.5rem;
+          position:relative; z-index:1; }
   @media (max-width: 1100px) { .grid { grid-template-columns:1fr; } }
   .panel { background:var(--panel); border:1px solid var(--border); border-radius:16px;
-           padding:1.25rem; min-width:0; }
+           padding:1.25rem; min-width:0; box-shadow:0 6px 24px rgba(180,192,252,0.09); }
   .panel h2 { margin:0 0 1rem; font-size:.75rem; text-transform:uppercase;
               letter-spacing:.05em; color:var(--muted); }
   .summary { color:var(--muted); font-size:.8rem; margin:0 0 .75rem; }
@@ -923,13 +931,13 @@ ANALYTICS = """<!doctype html>
   .estimator label { display:flex; flex-direction:column; gap:.3rem; font-size:.7rem;
                      text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
   .estimator input[type=text], .estimator select {
-              background:var(--panel); color:var(--text); border:1px solid var(--border);
+              background:#fff; color:var(--text); border:1px solid #d5dae6;
               border-radius:8px; padding:.4rem .6rem; font-size:.85rem; min-width:130px; }
   .estimator input[type=text] { min-width:220px; }
   .estimator input:focus, .estimator select:focus { outline:1px solid var(--accent); }
-  .estimator button { background:#2e2a1a; color:var(--accent); border:1px solid var(--accent);
+  .estimator button { background:#fff; color:#8a6d03; border:1px solid var(--accent);
               border-radius:8px; padding:.45rem 1rem; font-size:.85rem; cursor:pointer; }
-  .estimator button:hover { background:var(--accent); color:#16181d; }
+  .estimator button:hover { background:var(--accent); color:#23263a; }
   .estimator .result { margin:1rem 0 0; font-size:.9rem; }
   .estimator .result .nums { font-weight:600; }
   .heat-grid { display:grid; gap:3px; }
@@ -937,10 +945,11 @@ ANALYTICS = """<!doctype html>
              overflow:hidden; text-overflow:ellipsis; padding:.15rem .1rem; }
   .heat-gr { font-size:.72rem; color:var(--muted); display:flex; align-items:center;
              justify-content:flex-end; padding-right:.45rem; font-variant-numeric:tabular-nums; }
-  .heat-cell { height:24px; border-radius:4px; border:1px solid var(--border); }
+  .heat-cell { height:24px; border-radius:4px; border:1px solid rgba(255,255,255,.85); }
 </style>
 </head>
 <body>
+<div class="overlay"></div>
 <header>
   <h1>&#9889; Card Analytics</h1>
   <p>Graded cards &mdash; numeric grades only (auth / Authentic / altered excluded)</p>
@@ -996,20 +1005,20 @@ function renderScatter() {
   scatterChart = new Chart($("scatter"), {
     type: "bubble",
     data: { datasets: [{ label: "Graded cards", data: points,
-                         backgroundColor: "rgba(247,201,72,.5)",
-                         borderColor: "rgba(247,201,72,.9)", borderWidth: 1 }] },
+                         backgroundColor: "rgba(227,53,13,.45)",
+                         borderColor: "rgba(227,53,13,.85)", borderWidth: 1 }] },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       scales: {
         x: { min: 0.5, max: 10.5,
-             title: { display: true, text: "Grade", color: "#a8b0bd" },
-             ticks: { color: "#a8b0bd", stepSize: 1 },
-             grid: { color: "#2e323c" } },
+             title: { display: true, text: "Grade", color: "#6e7491" },
+             ticks: { color: "#6e7491", stepSize: 1 },
+             grid: { color: "#e5e8f0" } },
         y: { type: "logarithmic",
-             title: { display: true, text: "Market price (USD, log scale)", color: "#a8b0bd" },
-             ticks: { color: "#a8b0bd", callback: (v) => fmt(v) },
-             grid: { color: "#2e323c" } }
+             title: { display: true, text: "Market price (USD, log scale)", color: "#6e7491" },
+             ticks: { color: "#6e7491", callback: (v) => fmt(v) },
+             grid: { color: "#e5e8f0" } }
       },
       plugins: {
         legend: { display: false },
@@ -1038,20 +1047,20 @@ function renderBar() {
     data: {
       labels: grades.map((g) => String(g.grade)),
       datasets: [{ label: "Graded cards", data: grades.map((g) => g.n),
-                   backgroundColor: "rgba(247,201,72,.75)",
-                   borderColor: "#f7c948", borderWidth: 1 }]
+                   backgroundColor: "rgba(227,53,13,.72)",
+                   borderColor: "#e3350d", borderWidth: 1 }]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       scales: {
-        x: { title: { display: true, text: "Grade", color: "#a8b0bd" },
-             ticks: { color: "#a8b0bd", autoSkip: false, maxRotation: 0, minRotation: 0 },
-             grid: { color: "#2e323c" } },
+        x: { title: { display: true, text: "Grade", color: "#6e7491" },
+             ticks: { color: "#6e7491", autoSkip: false, maxRotation: 0, minRotation: 0 },
+             grid: { color: "#e5e8f0" } },
         y: { beginAtZero: true,
-             title: { display: true, text: "Graded cards", color: "#a8b0bd" },
-             ticks: { color: "#a8b0bd", callback: (v) => Number(v).toLocaleString() },
-             grid: { color: "#2e323c" } }
+             title: { display: true, text: "Graded cards", color: "#6e7491" },
+             ticks: { color: "#6e7491", callback: (v) => Number(v).toLocaleString() },
+             grid: { color: "#e5e8f0" } }
       },
       plugins: {
         legend: { display: false },
@@ -1093,13 +1102,13 @@ function renderHeat() {
       const frac = Math.log(1 + n) / Math.log(1 + colMax.get(co));
       const alpha = n ? (0.08 + 0.92 * frac).toFixed(2) : "0";
       html += `<div class="heat-cell" title="${esc(co)} \u00b7 grade ${gr} \u00b7 ${n} card${n === 1 ? "" : "s"}"` +
-        ` style="background:rgba(247,201,72,${alpha})"></div>`;
+        ` style="background:rgba(227,53,13,${alpha})"></div>`;
     }
   }
   html += `</div>`;
   $("heat").innerHTML = html;
   $("s-heat").textContent =
-    `Cards per grading company and grade \u2014 darker gold = more cards (log scale per company)`;
+    `Cards per grading company and grade \u2014 darker red = more cards (log scale per company)`;
 }
 
 function populateEstimator() {
