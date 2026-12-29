@@ -41,8 +41,8 @@ PAGE_SIZE_MAX = 500
 
 def paged_query(per_page, offset):
     return (
-        "SELECT card_id, card_name, rarity, variant, type, condition_or_grade,"
-        "       company, is_signed, low, high, market, front_image_url"
+        "SELECT card_id, card_name, rarity, variant, type, condition_or_grade,\n"
+        "       company, is_signed, low, high, market, front_image_url\n"
         "FROM " + TABLE +
         " ORDER BY card_name, card_id, variant"
         " LIMIT " + str(int(per_page)) + " OFFSET " + str(int(offset))
