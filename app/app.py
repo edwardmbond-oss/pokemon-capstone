@@ -623,66 +623,6 @@ MENU = """<!doctype html>
 </main>
 </body>
 </html>"""
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pokemon Card App</title>
-<style>
-  :root { color-scheme: dark; --bg:#16181d; --panel:#1f2229; --border:#2e323c;
-          --text:#f5f6f8; --muted:#a8b0bd; --accent:#f7c948; }
-  * { box-sizing: border-box; }
-  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text);
-         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         display:flex; flex-direction:column; }
-  header { padding: 1.5rem 2rem; border-bottom: 1px solid var(--border); }
-  @font-face { font-family:"Pokemon Solid"; src:url("/static/fonts/PokemonSolid.ttf") format("truetype"); }
-  header h1 { margin:0; font-size:1.6rem; font-family:"Pokemon Solid", system-ui, sans-serif; }
-  header p { margin:.25rem 0 0; color:var(--muted); font-size:.9rem; }
-  .menu { flex:1; display:flex; gap:1.5rem; padding:2rem; align-items:stretch;
-          justify-content:center; flex-wrap:wrap; }
-  .tile { display:block; width:280px; padding:1.5rem; background:var(--panel);
-          border:1px solid var(--border); border-radius:16px;
-          color:var(--text); text-decoration:none; transition:transform .1s, border-color .1s; }
-  a.tile:hover { transform:translateY(-3px); border-color:var(--accent); }
-  .tile .icon { font-size:2rem; }
-  .tile h2 { margin:.75rem 0 .5rem; font-size:1.15rem; font-family:"Pokemon Solid", system-ui, sans-serif; letter-spacing:.02em; }
-  .tile p { margin:0; color:var(--muted); font-size:.85rem; line-height:1.4; }
-  .tile.disabled { opacity:.55; cursor:default; }
-  .badge { display:inline-block; margin-top:1rem; padding:.25rem .6rem; border-radius:999px;
-           font-size:.7rem; text-transform:uppercase; letter-spacing:.05em;
-           background:#2e2a1a; color:var(--accent); }
-  .tile.disabled .badge { background:#262a33; color:var(--muted); }
-</style>
-</head>
-<body>
-<header>
-  <h1>&#9889; Pokemon Card App</h1>
-  <p>Browse and analyze Pokemon card market prices</p>
-</header>
-<div class="menu">
-  <a class="tile" href="/library">
-    <div class="icon">&#128218;</div>
-    <h2>Card Library</h2>
-    <p>USD price table for every card &mdash; select a row to preview its image.</p>
-    <span class="badge">Live</span>
-  </a>
-  <a class="tile" href="/carousel">
-    <div class="icon">&#127909;</div>
-    <h2>Card Carousel</h2>
-    <p>Scroll through every card image &mdash; hover one to see its prices.</p>
-    <span class="badge">Live</span>
-  </a>
-  <a class="tile" href="/analytics">
-    <div class="icon">&#128202;</div>
-    <h2>Card Analytics</h2>
-    <p>Scatter plots and filters over the price data.</p>
-    <span class="badge">Live</span>
-  </a>
-</div>
-</body>
-</html>"""
-
-
 CAROUSEL = """<!doctype html>
 <html lang="en">
 <head>
