@@ -194,6 +194,123 @@ def api_analytics():
                      "total_entries": total_entries, "warning": error})
 
 
+# Graded-card analytics dataset: graded rows with numeric grades only.
+# Silver/gold still keep non-numeric labels (auth, Authentic, AUTHENTIC,
+# altered) for completeness, but this dataset excludes them — only grades
+# like '8', '9.5', '10' are counted. (g8-style codes were normalized to
+# numbers when the silver layer was built.)
+GRADED_WHERE = (" FROM " + TABLE + " WHERE type = 'graded' AND "
+                "condition_or_grade RLIKE '^[0-9]+(\\.[0-9]+)?$'")
+
+# Scatter: one bubble per (grade, log-spaced price bucket). Buckets are
+# 1/6 of a natural-log unit wide (~18% price steps), which keeps ~246k
+# graded rows down to ~1k points; COUNT(*) is the bubble weight.
+GRADED_SCATTER_QUERY = (
+    "SELECT CAST(condition_or_grade AS DOUBLE) AS grade, "
+    "ROUND(EXP((FLOOR(LN(GREATEST(market, 0.01)) * 6) + 0.5) / 6), 4) AS price, "
+    "COUNT(*) AS n" + GRADED_WHERE +
+    " GROUP BY CAST(condition_or_grade AS DOUBLE), "
+    "FLOOR(LN(GREATEST(market, 0.01)) * 6) ORDER BY 1, 2"
+)
+
+# Bar chart: how many graded cards received each numeric grade.
+GRADED_COUNT_QUERY = (
+    "SELECT CAST(condition_or_grade AS DOUBLE) AS grade, COUNT(*) AS n"
+    + GRADED_WHERE + " GROUP BY 1 ORDER BY 1"
+)
+
+# Heatmap: cards per (grading company, numeric grade).
+GRADED_HEAT_QUERY = (
+    "SELECT company, CAST(condition_or_grade AS DOUBLE) AS grade, COUNT(*) AS n"
+    + GRADED_WHERE + " GROUP BY 1, 2 ORDER BY 1, 2"
+)
+
+# Distinct values over the FULL table so the estimator dropdowns still
+# offer raw conditions (Near Mint, ...) alongside numeric grades.
+RARITY_LIST_QUERY = ("SELECT DISTINCT rarity FROM " + TABLE +
+                     " WHERE rarity IS NOT NULL ORDER BY 1")
+COND_LIST_QUERY = ("SELECT DISTINCT condition_or_grade FROM " + TABLE +
+                   " WHERE condition_or_grade IS NOT NULL ORDER BY 1")
+
+_graded_cache = {"fetched_at": 0.0, "payload": None, "error": None}
+
+
+def _run_statement(execute, sql_kwarg, sql):
+    """Run one SQL statement and return its rows as a list of dicts."""
+    stmt = execute(
+        **{sql_kwarg: sql},
+        warehouse_id=WAREHOUSE_ID,
+        disposition=Disposition.INLINE,
+        wait_timeout="50s",
+    )
+    if _enum_str(stmt.status.state) != "SUCCEEDED":
+        message = (
+            stmt.status.error.message
+            if stmt.status.error
+            else _enum_str(stmt.status.state)
+        )
+        raise RuntimeError(f"Statement did not succeed: {message}")
+    names = [column.name for column in stmt.manifest.schema.columns]
+    types = [_enum_str(column.type_name) for column in stmt.manifest.schema.columns]
+    rows = []
+    for values in stmt.result.data_array or []:
+        row = {}
+        for name, type_name, value in zip(names, types, values):
+            if value is None:
+                row[name] = None
+            elif type_name == "BOOLEAN":
+                row[name] = str(value).lower() == "true"
+            elif type_name in _NUMERIC_TYPES:
+                row[name] = float(value)
+            else:
+                row[name] = value
+        rows.append(row)
+    return rows
+
+
+def fetch_graded(force: bool = False):
+    """Return (payload, error); graded-card analytics, cached 5 min."""
+    now = time.time()
+    if (
+        not force
+        and _graded_cache["payload"] is not None
+        and now - _graded_cache["fetched_at"] < CACHE_TTL_SECONDS
+    ):
+        return _graded_cache["payload"], _graded_cache["error"]
+
+    payload, error = None, None
+    try:
+        w = WorkspaceClient()
+        execute = w.statement_execution.execute_statement
+        sql_kwarg = "sql" if "sql" in inspect.signature(execute).parameters else "statement"
+        payload = {
+            "scatter": _run_statement(execute, sql_kwarg, GRADED_SCATTER_QUERY),
+            "grades": _run_statement(execute, sql_kwarg, GRADED_COUNT_QUERY),
+            "heat": _run_statement(execute, sql_kwarg, GRADED_HEAT_QUERY),
+            "rarities": [r["rarity"] for r in
+                         _run_statement(execute, sql_kwarg, RARITY_LIST_QUERY)],
+            "conds": [r["condition_or_grade"] for r in
+                      _run_statement(execute, sql_kwarg, COND_LIST_QUERY)],
+        }
+        payload["total"] = sum(int(g["n"]) for g in payload["grades"])
+    except Exception as exc:  # surface any error to the UI instead of crashing
+        error = str(exc)
+
+    if payload is not None:
+        _graded_cache.update(fetched_at=now, payload=payload, error=error)
+        return payload, error
+    # Failed refresh: fall back to the stale payload if we have one.
+    return _graded_cache["payload"], error or "Failed to load graded analytics"
+
+
+@app.get("/api/graded")
+def api_graded():
+    payload, error = fetch_graded()
+    if payload is None:
+        return jsonify({"error": error}), 502
+    return jsonify({**payload, "warning": error})
+
+
 def _sql_string(value):
     """Render a user-supplied value as a safe SQL string literal."""
     return "'" + str(value).replace("'", "''") + "'"
@@ -616,7 +733,7 @@ MENU = """<!doctype html>
   <a class="tile" href="/analytics">
     <div class="icon">&#128202;</div>
     <h2>Card Analytics</h2>
-    <p>Scatter plots and filters over the price data.</p>
+    <p>Graded-card analytics: prices by grade, estimator, grade counts, company heat map.</p>
     <span class="badge">Live</span>
   </a>
 </div>
@@ -793,20 +910,15 @@ ANALYTICS = """<!doctype html>
   header .back:hover { color:var(--text); border-color:var(--accent); }
   .banner { display:none; margin: 1rem 1.5rem 0; padding:.6rem .9rem; border-radius:8px; }
   .banner.error { display:block; background:#3a1e24; border:1px solid #7a3038; color:#ffb3ba; }
-  .filters { display:flex; flex-wrap:wrap; gap:1rem; padding:1rem 1.5rem 0; }
-  .filters label { display:flex; flex-direction:column; gap:.3rem; font-size:.7rem;
-                   text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
-  .filters select { background:var(--panel); color:var(--text); border:1px solid var(--border);
-                    border-radius:8px; padding:.4rem .6rem; font-size:.85rem; min-width:130px; }
-  .filters select:focus { outline:1px solid var(--accent); }
-  .chart-wrap { background:var(--panel); border:1px solid var(--border); border-radius:16px;
-                margin:1.5rem; padding:1.25rem; }
-  .chart-wrap canvas { max-height:520px; }
+  .banner.warning { display:block; background:#33291a; border:1px solid #7a6430; color:#ffe1a8; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:1.5rem; padding:1.5rem; }
+  @media (max-width: 1100px) { .grid { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:16px;
+           padding:1.25rem; min-width:0; }
+  .panel h2 { margin:0 0 1rem; font-size:.75rem; text-transform:uppercase;
+              letter-spacing:.05em; color:var(--muted); }
   .summary { color:var(--muted); font-size:.8rem; margin:0 0 .75rem; }
-  .estimator { background:var(--panel); border:1px solid var(--border); border-radius:16px;
-               margin:0 1.5rem 1.5rem; padding:1.25rem; }
-  .estimator h2 { margin:0 0 1rem; font-size:.75rem; text-transform:uppercase;
-                  letter-spacing:.05em; color:var(--muted); }
+  .canvas-wrap { position:relative; height:430px; }
   .estimator .row { display:flex; flex-wrap:wrap; gap:1rem; align-items:flex-end; }
   .estimator label { display:flex; flex-direction:column; gap:.3rem; font-size:.7rem;
                      text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
@@ -820,153 +932,185 @@ ANALYTICS = """<!doctype html>
   .estimator button:hover { background:var(--accent); color:#16181d; }
   .estimator .result { margin:1rem 0 0; font-size:.9rem; }
   .estimator .result .nums { font-weight:600; }
+  .heat-grid { display:grid; gap:3px; }
+  .heat-co { font-size:.68rem; color:var(--muted); text-align:center; white-space:nowrap;
+             overflow:hidden; text-overflow:ellipsis; padding:.15rem .1rem; }
+  .heat-gr { font-size:.72rem; color:var(--muted); display:flex; align-items:center;
+             justify-content:flex-end; padding-right:.45rem; font-variant-numeric:tabular-nums; }
+  .heat-cell { height:24px; border-radius:4px; border:1px solid var(--border); }
 </style>
 </head>
 <body>
 <header>
   <h1>&#9889; Card Analytics</h1>
-  <p>Average market price vs. rarity &mdash; every card in the collection</p>
+  <p>Graded cards &mdash; numeric grades only (auth / Authentic / altered excluded)</p>
   <a class="back" href="/">&#8592; Menu</a>
 </header>
 <div id="status" class="banner"></div>
-<div class="filters">
-  <label>Cond / Grade<select id="f-condition-or-grade"><option>All</option></select></label>
-  <label>Company<select id="f-company"><option>All</option></select></label>
-  <label>Variant<select id="f-variant"><option>All</option></select></label>
-  <label>Rarity<select id="f-rarity"><option>All</option></select></label>
-</div>
-<div class="chart-wrap">
-  <p class="summary" id="summary">Loading&hellip;</p>
-  <canvas id="chart"></canvas>
-</div>
-<div class="estimator">
-  <h2>Price Estimator</h2>
-  <div class="row">
-    <label>Card name<input type="text" id="e-card" placeholder="e.g. Charizard"></label>
-    <label>Type<select id="e-type"><option value="">Any</option><option>raw</option><option>graded</option></select></label>
-    <label>Rarity<select id="e-rarity"><option value="">Any</option></select></label>
-    <label>Cond / Grade<select id="e-cond"><option value="">Any</option></select></label>
-    <button id="e-go">Estimate</button>
-  </div>
-  <p class="result" id="e-result">Enter a card name and any options, then press Estimate.</p>
-</div>
+<main class="grid">
+  <section class="panel">
+    <h2>Grades vs. Market Prices</h2>
+    <p class="summary" id="s-scatter">Loading&hellip;</p>
+    <div class="canvas-wrap"><canvas id="scatter"></canvas></div>
+  </section>
+  <section class="panel estimator">
+    <h2>Price Estimator</h2>
+    <div class="row">
+      <label>Card name<input type="text" id="e-card" placeholder="e.g. Charizard"></label>
+      <label>Type<select id="e-type"><option value="">Any</option><option>raw</option><option>graded</option></select></label>
+      <label>Rarity<select id="e-rarity"><option value="">Any</option></select></label>
+      <label>Cond / Grade<select id="e-cond"><option value="">Any</option></select></label>
+      <button id="e-go">Estimate</button>
+    </div>
+    <p class="result" id="e-result">Enter a card name and any options, then press Estimate.</p>
+  </section>
+  <section class="panel">
+    <h2>Cards per Grade</h2>
+    <p class="summary" id="s-bar">Loading&hellip;</p>
+    <div class="canvas-wrap"><canvas id="bar"></canvas></div>
+  </section>
+  <section class="panel">
+    <h2>Grading Company &times; Grade</h2>
+    <p class="summary" id="s-heat">Loading&hellip;</p>
+    <div id="heat"></div>
+  </section>
+</main>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const FIELDS = ["condition_or_grade", "company", "variant", "rarity"];
-const FILTER_IDS = { condition_or_grade: "f-condition-or-grade", company: "f-company",
-                     variant: "f-variant", rarity: "f-rarity" };
-let ALL = [];          // one entry per card
-let TOTAL_ENTRIES = 0;
-let chart = null;
+const money = (v) => (v == null ? "\u2014" : "$" + Number(v).toFixed(2));
+let DATA = null;
+let scatterChart = null;
+let barChart = null;
 
-function fieldValues(cards, field) {
-  const set = new Set();
-  for (const c of cards) {
-    if (field === "rarity") set.add(c.rarity ?? "N/A");
-    else for (const v of c[field] || []) set.add(v);
-  }
-  return [...set].filter((v) => v != null && v !== "")
-    .sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
-}
-
-function populateFilters() {
-  for (const field of FIELDS) {
-    const sel = $(FILTER_IDS[field]);
-    const current = sel.value || "All";
-    const values = fieldValues(ALL, field);
-    sel.innerHTML = `<option>All</option>` +
-      values.map((v) => `<option${String(v) === current ? " selected" : ""}>${esc(v)}</option>`).join("");
-  }
-}
-
-function filteredRows() {
-  return ALL.filter((c) => FIELDS.every((field) => {
-    const v = $(FILTER_IDS[field]).value;
-    if (v === "All") return true;
-    if (field === "rarity") return (c.rarity ?? "N/A") === v;
-    return (c[field] || []).includes(v);
+function renderScatter() {
+  const pts = DATA.scatter;
+  const maxN = Math.max(...pts.map((p) => p.n));
+  const points = pts.map((p) => ({
+    x: p.grade, y: p.price, r: 2 + 8 * Math.sqrt(p.n / maxN), raw: p
   }));
-}
-
-function rarityLabels(cards) {
-  const vals = [...new Set(cards.map((c) => c.rarity ?? "N/A"))]
-    .sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
-  const na = vals.filter((v) => v === "N/A");
-  return [...vals.filter((v) => v !== "N/A"), ...na];
-}
-
-function render() {
-  const cards = filteredRows();
-  const labels = rarityLabels(cards);
-  const idx = new Map(labels.map((r, i) => [r, i]));
-  const points = cards
-    .filter((c) => c.avg_market != null)
-    .map((c) => ({
-      x: (idx.get(c.rarity ?? "N/A") ?? 0) + (Math.random() - 0.5) * 0.3,
-      y: c.avg_market, row: c
-    }));
-  const entries = cards.reduce((s, c) => s + (c.entries || 0), 0);
-  $("summary").textContent =
-    `${cards.length} of ${ALL.length} cards \u00b7 ` +
-    `${entries} of ${TOTAL_ENTRIES} price entries \u00b7 ` +
-    (labels.length ? `rarities: ${labels.join(", ")}` : "no rarities to plot");
-  if (chart) chart.destroy();
-  chart = new Chart($("chart"), {
-    type: "scatter",
-    data: { datasets: [{ label: "Card", data: points,
-                         backgroundColor: "rgba(247,201,72,.75)",
-                         borderColor: "#f7c948", radius: 2, hoverRadius: 5 }] },
+  const fmt = (v) => v >= 1000
+    ? "$" + (Math.round(v / 100) / 10) + "k" : "$" + Number(v).toFixed(2);
+  if (scatterChart) scatterChart.destroy();
+  scatterChart = new Chart($("scatter"), {
+    type: "bubble",
+    data: { datasets: [{ label: "Graded cards", data: points,
+                         backgroundColor: "rgba(247,201,72,.5)",
+                         borderColor: "rgba(247,201,72,.9)", borderWidth: 1 }] },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       scales: {
-        x: { min: -0.5, max: Math.max(0.5, labels.length - 0.5),
-             title: { display: true, text: "Rarity", color: "#a8b0bd" },
-             ticks: { color: "#a8b0bd", stepSize: 1,
-                      callback: (v) => labels[v] ?? "" },
+        x: { min: 0.5, max: 10.5,
+             title: { display: true, text: "Grade", color: "#a8b0bd" },
+             ticks: { color: "#a8b0bd", stepSize: 1 },
              grid: { color: "#2e323c" } },
-        y: { beginAtZero: true,
-             title: { display: true, text: "Average market price (USD)", color: "#a8b0bd" },
-             ticks: { color: "#a8b0bd", callback: (v) => "$" + Number(v).toFixed(2) },
+        y: { type: "logarithmic",
+             title: { display: true, text: "Market price (USD, log scale)", color: "#a8b0bd" },
+             ticks: { color: "#a8b0bd", callback: (v) => fmt(v) },
              grid: { color: "#2e323c" } }
       },
       plugins: {
         legend: { display: false },
         tooltip: {
           callbacks: {
-            title: (items) => items[0].raw.row.card_name ?? items[0].raw.row.card_id,
+            title: (items) => `Grade ${items[0].raw.raw.grade}`,
             label: (item) => {
-              const c = item.raw.row;
-              return [ `Rarity: ${c.rarity ?? "N/A"}`,
-                       `Avg market: $${Number(c.avg_market).toFixed(2)}`,
-                       `${c.entries} price entries`,
-                       `Variants: ${(c.variant || []).join(", ") || "\u2014"}` ];
+              const p = item.raw.raw;
+              return [`Price bucket around ${money(p.price)}`,
+                      `${p.n} card${p.n === 1 ? "" : "s"} at this grade`];
             }
           }
         }
       }
     }
   });
+  $("s-scatter").textContent =
+    `${DATA.total} graded price entries \u00b7 ${pts.length} grade/price buckets \u00b7 bubble size = cards`;
 }
 
-for (const field of FIELDS) {
-  $(FILTER_IDS[field]).addEventListener("change", () => {
-    populateFilters();
-    render();
+function renderBar() {
+  const grades = DATA.grades.slice().sort((a, b) => a.grade - b.grade);
+  if (barChart) barChart.destroy();
+  barChart = new Chart($("bar"), {
+    type: "bar",
+    data: {
+      labels: grades.map((g) => String(g.grade)),
+      datasets: [{ label: "Graded cards", data: grades.map((g) => g.n),
+                   backgroundColor: "rgba(247,201,72,.75)",
+                   borderColor: "#f7c948", borderWidth: 1 }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { title: { display: true, text: "Grade", color: "#a8b0bd" },
+             ticks: { color: "#a8b0bd", autoSkip: false, maxRotation: 0, minRotation: 0 },
+             grid: { color: "#2e323c" } },
+        y: { beginAtZero: true,
+             title: { display: true, text: "Graded cards", color: "#a8b0bd" },
+             ticks: { color: "#a8b0bd", callback: (v) => Number(v).toLocaleString() },
+             grid: { color: "#2e323c" } }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (item) =>
+          `${Number(item.raw).toLocaleString()} cards graded ${item.label}` } }
+      }
+    }
   });
+  $("s-bar").textContent =
+    `${grades.length} numeric grades (1\u201310, half-point steps) \u00b7 ${DATA.total} graded price entries`;
+}
+
+function renderHeat() {
+  const grades = DATA.grades.map((g) => g.grade).sort((a, b) => b - a);
+  const byCompany = new Map();
+  for (const c of DATA.heat) {
+    if (!byCompany.has(c.company)) byCompany.set(c.company, new Map());
+    const m = byCompany.get(c.company);
+    m.set(c.grade, (m.get(c.grade) || 0) + c.n);
+  }
+  const totals = [...byCompany.entries()]
+    .map(([co, m]) => [co, [...m.values()].reduce((a, b) => a + b, 0)])
+    .sort((a, b) => b[1] - a[1]);
+  const top = totals.slice(0, 8).map((t) => t[0]);
+  const companies = [...top, "Other"];
+  const get = (co, gr) => co === "Other"
+    ? [...byCompany.entries()].reduce(
+        (s, [c, m]) => s + (top.includes(c) ? 0 : (m.get(gr) || 0)), 0)
+    : ((byCompany.get(co) || new Map()).get(gr) || 0);
+  const colMax = new Map(companies.map(
+    (co) => [co, Math.max(1, ...grades.map((gr) => get(co, gr)))]));
+  let html = `<div class="heat-grid" style="grid-template-columns:2.8em repeat(${companies.length}, 1fr)">`;
+  html += `<div></div>`;
+  html += companies.map((co) => `<div class="heat-co" title="${esc(co)}">${esc(co)}</div>`).join("");
+  for (const gr of grades) {
+    html += `<div class="heat-gr">${gr}</div>`;
+    for (const co of companies) {
+      const n = get(co, gr);
+      const frac = Math.log(1 + n) / Math.log(1 + colMax.get(co));
+      const alpha = n ? (0.08 + 0.92 * frac).toFixed(2) : "0";
+      html += `<div class="heat-cell" title="${esc(co)} \u00b7 grade ${gr} \u00b7 ${n} card${n === 1 ? "" : "s"}"` +
+        ` style="background:rgba(247,201,72,${alpha})"></div>`;
+    }
+  }
+  html += `</div>`;
+  $("heat").innerHTML = html;
+  $("s-heat").textContent =
+    `Cards per grading company and grade \u2014 darker gold = more cards (log scale per company)`;
 }
 
 function populateEstimator() {
   const fill = (id, values) => {
     const sel = $(id);
-    const cur = sel.value;
     sel.innerHTML = `<option value="">Any</option>` +
-      values.map((v) => `<option${String(v) === cur ? " selected" : ""}>${esc(v)}</option>`).join("");
+      values.map((v) => `<option>${esc(v)}</option>`).join("");
   };
-  fill("e-rarity", fieldValues(ALL, "rarity"));
-  fill("e-cond", fieldValues(ALL, "condition_or_grade"));
+  fill("e-rarity", [...DATA.rarities, "N/A"]);
+  fill("e-cond", DATA.conds.slice().sort((a, b) =>
+    String(a).localeCompare(String(b), undefined, { numeric: true })));
 }
 
 async function estimate() {
@@ -999,24 +1143,24 @@ $("e-go").addEventListener("click", estimate);
 
 async function load() {
   try {
-    const resp = await fetch("/api/analytics");
+    const resp = await fetch("/api/graded");
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
-    ALL = data.cards;
-    TOTAL_ENTRIES = data.total_entries ?? 0;
-    populateFilters();
+    DATA = data;
+    renderScatter();
+    renderBar();
+    renderHeat();
     populateEstimator();
-    render();
     if (data.warning) {
       const b = $("status");
       b.className = "banner warning";
-      b.textContent = `Loaded cached prices, but a refresh failed: ${data.warning}`;
+      b.textContent = `Loaded cached data, but a refresh failed: ${data.warning}`;
     }
   } catch (err) {
     const b = $("status");
     b.className = "banner error";
     b.textContent = err.message;
-    $("summary").textContent = err.message;
+    for (const id of ["s-scatter", "s-bar", "s-heat"]) $(id).textContent = err.message;
   }
 }
 load();
